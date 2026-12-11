@@ -178,6 +178,8 @@ def plan_transfers(players: pd.DataFrame, xp: pd.DataFrame, state: SquadState, s
 
         # transfers = free ones + hits; free ones limited by what's banked
         add([(v("buy", i, t), 1) for i in range(n)] + [(v("used_free", t), -1), (v("hits", t), -1)], 0, 0)
+        if state.squad:
+            add([(v("buy", i, t), 1) for i in range(n)], 0, settings.max_transfers_per_gw)
         add([(v("used_free", t), 1), (v("ft", t), -1)], -np.inf, 0)
         # next week's free transfers: unused ones roll over, +1 per week, capped at 5 by bounds
         add([(v("ft", t + 1), 1), (v("ft", t), -1), (v("used_free", t), 1)], -np.inf, 1)

@@ -5,7 +5,8 @@ import pytest
 from fplagent.config import Settings
 from fplagent.optimise import MAX_PER_CLUB, SQUAD_QUOTA, XI_LIMITS, SquadState, plan_transfers
 
-SETTINGS = Settings(horizon=3, pool_per_position=25)
+SETTINGS = Settings(horizon=3, pool_per_position=25, max_transfers_per_gw=2, max_hits_per_gw=1)
+HOUSE_RULES = Settings(horizon=3, pool_per_position=25)  # 1 transfer a week, no hits
 
 
 @pytest.fixture(scope="module")
@@ -84,3 +85,17 @@ def test_free_transfers_bank(market):
     flat.loc[start.buy] = 5  # nothing worth buying
     plans = plan_transfers(players, flat, state, SETTINGS)
     assert all(w.buy == [] for w in plans)
+
+
+def test_house_rules_one_transfer_no_hits(market):
+    players, xp, start = market
+    xp = xp.copy()
+    outsiders = players[~players.index.isin(start.buy)]
+    stars = [outsiders[outsiders["position"] == pos]["now_cost"].idxmin() for pos in ("MID", "FWD")]
+    xp.loc[stars] = 30  # two must-haves, but only one move allowed per week
+    state = SquadState(start.buy, start.bank_after, free_transfers=2)
+    plans = plan_transfers(players, xp, state, HOUSE_RULES)
+    assert all(len(w.buy) <= 1 and w.hits == 0 for w in plans)
+    assert stars[0] in plans[0].buy or stars[1] in plans[0].buy
+    for k, week in enumerate(plans):
+        check_rules(players, squad_after(start.buy, plans, k), week)

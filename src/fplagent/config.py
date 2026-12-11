@@ -20,7 +20,8 @@ class Settings:
     decay: float = 0.85  # weight on each later gameweek; forecasts get worse with distance
     bench_weight: float = 0.1  # bench points matter a little (autosubs)
     hit_cost: float = 4.0
-    max_hits_per_gw: int = 1
+    max_transfers_per_gw: int = 1  # house rule: one transfer a week at most
+    max_hits_per_gw: int = 0  # and never pay -4 for an extra one
     ft_value: float = 1.5  # worth of a free transfer still in the bank after the horizon
     pool_per_position: int = 45  # shortlist per position before the solver sees it
     solver_time_limit: float = 60.0
