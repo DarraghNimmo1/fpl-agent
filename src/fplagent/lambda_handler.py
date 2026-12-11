@@ -76,7 +76,7 @@ def handler(event, context):
         if task == "daily":
             result = daily(mirror, settings, context)
         elif task in ("briefing", "execute"):
-            result = gameweek(task, mode, settings)
+            result = gameweek(task, mode, settings, preview=bool(event.get("preview")))
         else:
             raise ValueError(f"unknown task {task}")
     except Exception as exc:
@@ -167,7 +167,7 @@ def book_deadline_runs(bootstrap: dict) -> list[str]:
     return booked
 
 
-def gameweek(task: str, mode: str, settings: Settings) -> dict:
+def gameweek(task: str, mode: str, settings: Settings, preview: bool = False) -> dict:
     entry = int(ENV("FPL_ENTRY_ID"))
     account = FPLAccount(entry, SSMTokenStore(ENV("TOKEN_PARAM", "/fpl-agent/refresh-token")))
     since = datetime.now(UTC) - timedelta(days=7)
@@ -183,6 +183,10 @@ def gameweek(task: str, mode: str, settings: Settings) -> dict:
     (plans_dir / f"gw{plan.gw}-{task}-{stamp}.json").write_text(
         json.dumps(plan_to_dict(plan), default=str, indent=2))
 
+    if preview:  # same email, clearly labelled, never acts
+        _email(f"TEST preview: FPL GW{plan.gw} plan", f"This is a test of the email you'll get "
+               f"2 hours before each deadline. Nothing has been changed.\n\n{text}")
+        return {"gw": plan.gw, "preview": True}
     if task == "briefing":
         when = plan.deadline - timedelta(hours=1)
         note = ("It will make these changes at about " f"{when:%H:%M} UTC." if mode == "auto" else
