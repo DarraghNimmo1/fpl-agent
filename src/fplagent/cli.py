@@ -71,7 +71,7 @@ def cmd_demo(args) -> None:
     players["status"] = "a"
     players["chance_of_playing_next_round"] = float("nan")
 
-    print("Training the points model and forecasting GW%s-%s..." % (horizon[0], horizon[-1]))
+    print(f"Training the points model and forecasting GW{horizon[0]}-{horizon[-1]}...")
     base = forecast(played, upcoming, settings, players=players)
 
     # a squad picked a few weeks ago, then some team news lands

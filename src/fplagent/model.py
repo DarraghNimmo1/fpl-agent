@@ -30,18 +30,18 @@ class PointsModel:
     def __init__(self, random_state: int = 7):
         self.random_state = random_state
         self.features = feature_columns()
-        common = dict(
-            learning_rate=0.06,
-            max_iter=300,
-            max_leaf_nodes=31,
-            min_samples_leaf=40,
-            l2_regularization=1.0,
-            categorical_features=["position_code"],
-            early_stopping=True,
-            validation_fraction=0.1,
-            n_iter_no_change=20,
-            random_state=random_state,
-        )
+        common = {
+            "learning_rate": 0.06,
+            "max_iter": 300,
+            "max_leaf_nodes": 31,
+            "min_samples_leaf": 40,
+            "l2_regularization": 1.0,
+            "categorical_features": ["position_code"],
+            "early_stopping": True,
+            "validation_fraction": 0.1,
+            "n_iter_no_change": 20,
+            "random_state": random_state,
+        }
         self.status_clf = HistGradientBoostingClassifier(**common)
         self.points_if_start = HistGradientBoostingRegressor(loss="squared_error", **common)
         # Upside for captaincy: a 90th-percentile haul matters more than the mean there

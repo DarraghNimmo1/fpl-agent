@@ -126,4 +126,4 @@ def next_gameweek(bootstrap: dict) -> int:
 
 def deadline(bootstrap: dict, gw: int) -> datetime:
     event = next(e for e in bootstrap["events"] if e["id"] == gw)
-    return datetime.fromisoformat(event["deadline_time"].replace("Z", "+00:00"))
+    return datetime.fromisoformat(event["deadline_time"])

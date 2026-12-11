@@ -231,6 +231,6 @@ def plan_transfers(players: pd.DataFrame, xp: pd.DataFrame, state: SquadState, s
             captain=ids[captain],
             vice=ids[vice],
             expected_points=round(float(points), 2),
-            bank_after=int(round(bank[t])),
+            bank_after=round(float(bank[t])),
         ))
     return plans

@@ -142,13 +142,21 @@ def _play_fixture(players, home, away, attack, defence, injured_for, rng) -> lis
         bps = np.where(played, 3 + 12 * full + 24 * scorers + 9 * assists + 12 * cs + 2 * saves
                        + rng.normal(0, 4, len(q)), 0)
         bonus = np.zeros(len(q), int)
-        lineups[team] = (squad, minutes, pts, bps, dict(
-            goals_scored=scorers, assists=assists, clean_sheets=cs.astype(int),
-            goals_conceded=np.where(played, conceded, 0), saves=saves, yellow_cards=yellow.astype(int),
-            red_cards=np.zeros(len(q), int), expected_goals=xg.round(2), expected_assists=xa.round(2),
-            expected_goals_conceded=np.where(played, xg_team[opp] * minutes / 90, 0).round(2),
-            defensive_contribution=dc, starts=(minutes >= 45).astype(int),
-        ), bonus)
+        stats = {
+            "goals_scored": scorers,
+            "assists": assists,
+            "clean_sheets": cs.astype(int),
+            "goals_conceded": np.where(played, conceded, 0),
+            "saves": saves,
+            "yellow_cards": yellow.astype(int),
+            "red_cards": np.zeros(len(q), int),
+            "expected_goals": xg.round(2),
+            "expected_assists": xa.round(2),
+            "expected_goals_conceded": np.where(played, xg_team[opp] * minutes / 90, 0).round(2),
+            "defensive_contribution": dc,
+            "starts": (minutes >= 45).astype(int),
+        }
+        lineups[team] = (squad, minutes, pts, bps, stats, bonus)
 
     # bonus goes to the top three bps in the match, across both teams
     all_bps = np.concatenate([lineups[t][3] for t in (home, away)])
