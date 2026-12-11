@@ -26,6 +26,10 @@ class Settings:
     pool_per_position: int = 45  # shortlist per position before the solver sees it
     solver_time_limit: float = 60.0
 
+    # News claims: how much to believe them until the claim table is fitted from outcomes.
+    # A 3B model's confidence scores aren't calibrated, so they count for half for now.
+    claim_trust: float = 0.5
+
     # Points model
     retrain_every: int = 4  # gameweeks between refits in the backtest
     random_state: int = 7

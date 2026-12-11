@@ -172,6 +172,8 @@ def gameweek(task: str, mode: str, settings: Settings) -> dict:
     account = FPLAccount(entry, SSMTokenStore(ENV("TOKEN_PARAM", "/fpl-agent/refresh-token")))
     since = datetime.now(UTC) - timedelta(days=7)
     claims = load_claims(settings.data_dir / "news" / "claims.jsonl", since, _model_name())
+    claims = [c.model_copy(update={"confidence": c.confidence * settings.claim_trust})
+              for c in claims if c.confidence >= 0.3]
     plan = build_plan(settings, entry, account=account, claims=claims)
     text = briefing(plan)
     plans_dir = settings.data_dir / "plans"
