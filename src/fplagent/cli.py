@@ -117,7 +117,15 @@ def cmd_snapshot(args) -> None:
 
 
 def cmd_backtest(args) -> None:
-    from .backtest import calibration, log_to_mlflow, score, summary, to_gameweeks, walk_forward
+    from .backtest import (
+        calibration,
+        leak_check,
+        log_to_mlflow,
+        score,
+        summary,
+        to_gameweeks,
+        walk_forward,
+    )
     from .features import build_features
 
     settings = _settings(args)
@@ -131,11 +139,14 @@ def cmd_backtest(args) -> None:
         matches = load_history(seasons, settings.data_dir / "history")
         test_season = args.test_season
 
-    preds = to_gameweeks(walk_forward(build_features(matches), test_season, settings))
+    fixture_preds = walk_forward(build_features(matches), test_season, settings)
+    preds = to_gameweeks(fixture_preds)
     scores = score(preds)
     summ = summary(scores)
     print(f"\nBacktest on {test_season} (relevant players, averaged over gameweeks)\n")
     print(summ.to_string())
+    print("\nLeak check: does the forecast know the result? (small gap = honest)\n")
+    print(leak_check(fixture_preds).to_string())
     print("\nP(start) calibration\n")
     print(calibration(preds).to_string())
 

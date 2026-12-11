@@ -3,8 +3,12 @@
 For each test gameweek the model is trained only on matches that kicked off before
 that gameweek began, then scored on what happened. Baselines:
 
-  fpl_xp   FPL's own expected points for that gameweek (from the vaastav archive)
   form     the player's average points over his last six matches
+  fpl_xp   FPL's expected points as stored in the vaastav archive. Reported, but NOT a
+           fair baseline: `leak_check` shows it knows things about the match it's
+           predicting (it was saved after the gameweek, when FPL's form-based number
+           already included that week's points). For a clean FPL comparison, use the
+           ep_next values in our own pre-deadline snapshots.
 
 Metrics are reported on "relevant" players only: anyone who started at least once in
 his previous six matches. Scoring the 300 players who never get off the bench flatters
@@ -14,10 +18,11 @@ every method, because predicting zero for them is easy.
 from __future__ import annotations
 
 import logging
+import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
+from scipy.stats import ConstantInputWarning, spearmanr
 
 from .config import Settings
 from .model import PointsModel
@@ -43,7 +48,8 @@ def walk_forward(features: pd.DataFrame, test_season: str, settings: Settings,
         model = PointsModel(settings.random_state).fit(train)
         p = model.predict(block)
         preds.append(block[["season", "gw", "player_id", "player_key", "position", "total_points",
-                            "started", "fpl_xp", "total_points_r6", "started_r6"]].join(p))
+                            "minutes", "started", "clean_sheets", "goals_scored", "fpl_xp",
+                            "total_points_r6", "started_r6"]].join(p))
     return pd.concat(preds)
 
 
@@ -67,11 +73,15 @@ def to_gameweeks(fixture_preds: pd.DataFrame) -> pd.DataFrame:
 
 def score(gw_preds: pd.DataFrame, top_k: int = 20) -> pd.DataFrame:
     """One row per gameweek per method."""
+    warnings.filterwarnings("ignore", category=ConstantInputWarning)
     rows = []
     for (season, gw), d in gw_preds[gw_preds["relevant"]].groupby(["season", "gw"]):
         best_actual = set(d.nlargest(top_k, "actual")["player_id"])
         brier = ((d["p_start"] - d["started"]) ** 2).mean()
         for m in METHODS:
+            if d[m].nunique() <= 1:
+                # the archive's FPL xP column is all zeros for most of 2025-26
+                continue
             pred = d[m].fillna(d[m].median())
             err = pred - d["actual"]
             top = d.loc[pred.nlargest(top_k).index]
@@ -93,8 +103,11 @@ def score(gw_preds: pd.DataFrame, top_k: int = 20) -> pd.DataFrame:
 
 
 def summary(scores: pd.DataFrame) -> pd.DataFrame:
+    """Mean of each metric per method, with how many gameweeks each method covers."""
     cols = [c for c in scores.columns if c not in ("season", "gw", "method", "n_players")]
-    return scores.groupby("method")[cols].mean().loc[list(METHODS)].round(3)
+    out = scores.groupby("method")[cols].mean()
+    out["n_gws"] = scores.groupby("method")["gw"].nunique()
+    return out.reindex([m for m in METHODS if m in out.index]).round(3)
 
 
 def calibration(gw_preds: pd.DataFrame, bins: int = 10) -> pd.DataFrame:
@@ -120,3 +133,25 @@ def log_to_mlflow(settings: Settings, test_season: str, summ: pd.DataFrame) -> N
             for metric, value in row.items():
                 if pd.notna(value):
                     mlflow.log_metric(f"{method}_{metric}", float(value))
+
+
+def leak_check(fixture_preds: pd.DataFrame, columns=("xp", "fpl_xp")) -> pd.DataFrame:
+    """
+    A forecast made before kickoff can't know whether a defender keeps a clean sheet or
+    an attacker scores, beyond what the fixture already suggests. So compare its mean
+    for players who did vs didn't, among those who played the full match. A pre-match
+    model shows a small gap; a number recorded after the match shows a big one.
+    """
+    d = fixture_preds
+    defs = d[(d["position"] == "DEF") & (d["minutes"] >= 90)]
+    atts = d[d["position"].isin(["MID", "FWD"]) & (d["minutes"] >= 60)]
+    rows = []
+    for col in columns:
+        cs = defs.groupby("clean_sheets")[col].mean()
+        sc = atts.groupby(atts["goals_scored"] > 0)[col].mean()
+        rows.append({
+            "forecast": col,
+            "DEF gap, clean sheet vs not": cs.get(1, np.nan) - cs.get(0, np.nan),
+            "MID/FWD ratio, scored vs not": sc.get(True, np.nan) / sc.get(False, np.nan),
+        })
+    return pd.DataFrame(rows).set_index("forecast").round(2)

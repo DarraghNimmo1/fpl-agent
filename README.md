@@ -55,12 +55,30 @@ starts as a guess and gets refitted from what actually happened.
 
 Two separate questions, tested separately.
 
-**Is the points model any good?** Walk-forward backtest on 2025/26: for each gameweek,
-train only on matches that kicked off before it, then score. Compared against FPL's
-own expected points and a six-match form average, on players who've started at least
-once in their last six (scoring the never-plays crowd flatters everyone). Metrics: MAE,
-rank correlation, top-20 hit rate, captain points, and Brier score plus a calibration
-table for P(start).
+**Is the points model any good?** Walk-forward backtest: for each gameweek, train
+only on matches that kicked off before it, then score. Scored on players who've started
+at least once in their last six (scoring the never-plays crowd flatters everyone).
+
+| Season | Forecast | MAE | Rank corr. | Top-20 hit rate | Captain pts | Brier, P(start) |
+|---|---|---|---|---|---|---|
+| 2024/25 | model | **1.84** | **0.52** | **0.22** | **8.5** | 0.148 |
+| 2024/25 | 6-match form | 1.96 | 0.40 | 0.17 | 8.0 | |
+| 2025/26 | model | **1.97** | **0.50** | **0.16** | **6.8** | 0.142 |
+| 2025/26 | 6-match form | 2.16 | 0.34 | 0.14 | 5.5 | |
+
+"Captain pts" is what the top-ranked player actually scored (before doubling), averaged
+over gameweeks 4-38. P(start) is well calibrated: when the model says 75%, players
+started 76% of the time.
+
+**The FPL baseline that wasn't.** The archive also stores FPL's own expected points
+(`xP`), and on paper it crushes everything: 2024/25 captain picks averaging 12 points.
+That's too good, so I checked whether it knows the result. Among defenders who played
+90 minutes, a pre-match forecast should barely differ between those who went on to keep
+a clean sheet and those who didn't. Mine differs by 0.35 points. The archived FPL
+number differs by 1.61. Same story for attackers who scored. It was saved after the
+gameweek, when FPL's form-based number already included that week's points, so it's
+excluded as a baseline (`backtest.leak_check`). The fair FPL comparison comes from
+`ep_next` in the pre-deadline snapshots this project now saves daily.
 
 **Does reading the news help?** This one can't be backtested honestly. The LLM may
 already know how last season went, and old tweets and articles weren't saved with

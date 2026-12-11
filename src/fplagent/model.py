@@ -51,6 +51,9 @@ class PointsModel:
 
     def fit(self, frame: pd.DataFrame) -> PointsModel:
         train = frame[frame["status"].notna()]
+        # e.g. defensive contributions only exist from 2025-26; a column with no values
+        # at all in the training window can't be binned, so leave it out of this fit
+        self.features = [c for c in feature_columns() if train[c].notna().any()]
         X = train[self.features]
         status = train["status"].astype(int)
         self.status_clf.fit(X, status)
