@@ -171,11 +171,12 @@ def gameweek(task: str, mode: str, settings: Settings) -> dict:
     entry = int(ENV("FPL_ENTRY_ID"))
     account = FPLAccount(entry, SSMTokenStore(ENV("TOKEN_PARAM", "/fpl-agent/refresh-token")))
     since = datetime.now(UTC) - timedelta(days=7)
-    claims = load_claims(settings.data_dir / "news" / "claims.jsonl", since, _model_name())
+    read = load_claims(settings.data_dir / "news" / "claims.jsonl", since, _model_name())
+    use = os.environ.get("USE_CLAIMS", str(settings.use_claims)).lower() == "true"
     claims = [c.model_copy(update={"confidence": c.confidence * settings.claim_trust})
-              for c in claims if c.confidence >= 0.3]
+              for c in read if c.confidence >= 0.3] if use else []
     plan = build_plan(settings, entry, account=account, claims=claims)
-    text = briefing(plan)
+    text = briefing(plan, shown_claims=read, claims_used=use)
     plans_dir = settings.data_dir / "plans"
     plans_dir.mkdir(parents=True, exist_ok=True)
     stamp = f"{datetime.now(UTC):%Y%m%dT%H%M}"
@@ -187,7 +188,7 @@ def gameweek(task: str, mode: str, settings: Settings) -> dict:
         note = ("It will make these changes at about " f"{when:%H:%M} UTC." if mode == "auto" else
                 "Mode is 'brief', so it will NOT change your team.")
         _email(f"FPL GW{plan.gw}: the plan", f"{text}\n\n{note}\n"
-               f"{len(claims)} news claims from the last 7 days were used.")
+               f"News claims used in the plan: {len(claims)} (read this week: {len(read)}).")
         return {"gw": plan.gw, "emailed": True}
 
     if mode != "auto":

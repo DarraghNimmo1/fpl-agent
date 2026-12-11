@@ -29,6 +29,9 @@ class Settings:
     # News claims: how much to believe them until the claim table is fitted from outcomes.
     # A 3B model's confidence scores aren't calibrated, so they count for half for now.
     claim_trust: float = 0.5
+    # Off until the extractor has been scored against hand-labelled sentences. Claims are
+    # still collected and shown in the email; they just don't move any numbers yet.
+    use_claims: bool = False
 
     # Points model
     retrain_every: int = 4  # gameweeks between refits in the backtest

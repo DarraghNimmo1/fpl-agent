@@ -80,7 +80,7 @@ def build_plan(settings: Settings, entry_id: int, account: FPLAccount | None = N
     return GameweekPlan(gw, deadline(bootstrap, gw), state, weeks, players, fc)
 
 
-def briefing(plan: GameweekPlan) -> str:
+def briefing(plan: GameweekPlan, shown_claims=None, claims_used: bool = True) -> str:
     """Plain-text summary for the email: what it will do and why."""
     p, w, xp = plan.players, plan.this_week, plan.forecast.xp
     fx = plan.forecast.fixtures
@@ -103,7 +103,8 @@ def briefing(plan: GameweekPlan) -> str:
                 f"  IN  {name(in_id)}  £{p.at[in_id, 'now_cost'] / 10:.1f}m"
                 f"  ({total(in_id):.1f} xP, {nxt.at[in_id, 'p_start']:.0%} to start this week)")
     else:
-        lines.append("No transfer this week (the free transfer rolls over).")
+        lines.append("No new transfer this week" + (" (this week's free transfer is already used)."
+                     if plan.state.free_transfers <= 0 else " (the free transfer rolls over)."))
     lines.append(f"  Bank after: £{w.bank_after / 10:.1f}m")
     lines.append("")
     lines.append(f"Captain: {name(w.captain)}   Vice: {name(w.vice)}")
@@ -113,6 +114,17 @@ def briefing(plan: GameweekPlan) -> str:
         lines.append(f"  {pos}: " + ", ".join(f"{name(m)} {xp.at[m, plan.gw]:.1f}" for m in members))
     lines.append("  Bench: " + ", ".join(name(b) for b in w.bench))
     lines.append(f"Expected points this week: {w.expected_points:.1f}")
+
+    if shown_claims:
+        involved = set(plan.state.squad) | set(w.buy)
+        mine = [c for c in shown_claims if c.player_id in involved]
+        if mine:
+            lines.append("")
+            lines.append("What the news reader picked up about your players"
+                         + ("" if claims_used else " (shown for checking, NOT used in the plan yet)"))
+            for c in sorted(mine, key=lambda c: c.published_at, reverse=True)[:12]:
+                lines.append(f"  {name(c.player_id)}: {c.claim.value} ({c.source}, "
+                             f"{c.published_at:%a %d %b}) \"{c.evidence[:140]}\"")
 
     flagged = [pid for pid in plan.state.squad if p.at[pid, "news"]]
     if flagged:
