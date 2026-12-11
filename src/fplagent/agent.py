@@ -1,0 +1,161 @@
+"""One gameweek, start to finish: forecast, plan, brief, and (optionally) act."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pandas as pd
+
+from .account import FPLAccount, log_action, picks_payload
+from .config import Settings
+from .data.entry import current_state
+from .data.fpl_api import (
+    FPLClient,
+    deadline,
+    load_snapshot,
+    next_gameweek,
+    players_frame,
+    save_snapshot,
+    teams_frame,
+)
+from .data.history import current_season_matches, future_rows, load_history
+from .optimise import SquadState, WeekPlan, plan_transfers
+from .pipeline import Forecast, forecast
+
+log = logging.getLogger(__name__)
+ORDER = ("GKP", "DEF", "MID", "FWD")
+
+
+@dataclass
+class GameweekPlan:
+    gw: int
+    deadline: datetime
+    state: SquadState
+    weeks: list[WeekPlan]
+    players: pd.DataFrame
+    forecast: Forecast
+
+    @property
+    def this_week(self) -> WeekPlan:
+        return self.weeks[0]
+
+
+def state_from_account(team: dict) -> SquadState:
+    """Exact squad, bank, free transfers and selling prices from /my-team/."""
+    picks = team["picks"]
+    return SquadState(
+        squad=[p["element"] for p in picks],
+        bank=int(team["transfers"]["bank"]),
+        free_transfers=int(team["transfers"]["limit"] or 1) - int(team["transfers"]["made"] or 0),
+        selling_price={p["element"]: int(p["selling_price"]) for p in picks},
+    )
+
+
+def build_plan(settings: Settings, entry_id: int, account: FPLAccount | None = None,
+               claims=None) -> GameweekPlan:
+    client = FPLClient()
+    bootstrap, fixtures = load_snapshot(save_snapshot(client, settings.data_dir))
+    gw = next_gameweek(bootstrap)
+    horizon = [g for g in range(gw, gw + settings.horizon) if g <= 38]
+
+    past = load_history(settings.history_seasons, settings.data_dir / "history")
+    this_season = current_season_matches(client, bootstrap, fixtures, settings.current_season,
+                                         settings.data_dir / "cache")
+    upcoming = future_rows(bootstrap, fixtures, horizon, settings.current_season)
+    players = players_frame(bootstrap)
+    teams = teams_frame(bootstrap)
+    players["name"] = players["web_name"] + " (" + players["team_id"].map(teams["short_name"]) + ")"
+
+    if account is not None:
+        state = state_from_account(account.my_team())
+    else:
+        state, _ = current_state(client, entry_id, gw - 1, players, this_season)
+
+    fc = forecast(pd.concat([past, this_season], ignore_index=True), upcoming, settings,
+                  players=players, claims=claims)
+    weeks = plan_transfers(players, fc.xp, state, settings, captain_xp=fc.captain_xp)
+    return GameweekPlan(gw, deadline(bootstrap, gw), state, weeks, players, fc)
+
+
+def briefing(plan: GameweekPlan) -> str:
+    """Plain-text summary for the email: what it will do and why."""
+    p, w, xp = plan.players, plan.this_week, plan.forecast.xp
+    fx = plan.forecast.fixtures
+    nxt = fx[fx["gw"] == plan.gw].groupby("player_id").agg(p_start=("p_start", "mean"))
+
+    def name(pid):
+        return p.at[pid, "name"]
+
+    def total(pid):
+        return xp.loc[pid].sum() if pid in xp.index else 0.0
+
+    lines = [f"GW{plan.gw} plan. Deadline {plan.deadline:%a %d %b %H:%M} UTC.", ""]
+    if w.buy:
+        lines.append("Transfer")
+        for out_id, in_id in zip(w.sell, w.buy):
+            lines.append(
+                f"  OUT {name(out_id)}  £{plan.state.selling_price.get(out_id, p.at[out_id, 'now_cost']) / 10:.1f}m"
+                f"  ({total(out_id):.1f} xP over the next {xp.shape[1]} GWs)")
+            lines.append(
+                f"  IN  {name(in_id)}  £{p.at[in_id, 'now_cost'] / 10:.1f}m"
+                f"  ({total(in_id):.1f} xP, {nxt.at[in_id, 'p_start']:.0%} to start this week)")
+    else:
+        lines.append("No transfer this week (the free transfer rolls over).")
+    lines.append(f"  Bank after: £{w.bank_after / 10:.1f}m")
+    lines.append("")
+    lines.append(f"Captain: {name(w.captain)}   Vice: {name(w.vice)}")
+    xi = sorted(w.xi, key=lambda pid: ORDER.index(p.at[pid, "position"]))
+    for pos in ORDER:
+        members = [pid for pid in xi if p.at[pid, "position"] == pos]
+        lines.append(f"  {pos}: " + ", ".join(f"{name(m)} {xp.at[m, plan.gw]:.1f}" for m in members))
+    lines.append("  Bench: " + ", ".join(name(b) for b in w.bench))
+    lines.append(f"Expected points this week: {w.expected_points:.1f}")
+
+    flagged = [pid for pid in plan.state.squad if p.at[pid, "news"]]
+    if flagged:
+        lines.append("")
+        lines.append("Team news on your players")
+        for pid in flagged:
+            lines.append(f"  {name(pid)}: {p.at[pid, 'news']}")
+    if plan.weeks[1:]:
+        lines.append("")
+        lines.append("Pencilled in for later weeks: " + "; ".join(
+            f"GW{x.gw} " + (", ".join(f"{name(o)} -> {name(i)}" for o, i in zip(x.sell, x.buy))
+                            or "no transfer") for x in plan.weeks[1:]))
+    return "\n".join(lines)
+
+
+def execute(plan: GameweekPlan, account: FPLAccount, confirm: bool, log_path: Path) -> dict:
+    """Validate (and with confirm=True, make) the transfer, then set the team."""
+    w, p = plan.this_week, plan.players
+    now = datetime.now(UTC)
+    if now >= plan.deadline:
+        raise RuntimeError(f"GW{plan.gw} deadline has passed")
+
+    moves = [{"element_in": int(i), "element_out": int(o),
+              "purchase_price": int(p.at[i, "now_cost"]),
+              "selling_price": int(plan.state.selling_price.get(o, p.at[o, "now_cost"]))}
+             for o, i in zip(w.sell, w.buy)]
+    result = {"gw": plan.gw, "moves": moves, "confirmed": confirm}
+    # No "check first" call: FPL commits a transfer even when confirmed=False
+    # (found the hard way on 11 Dec 2026). Without confirm, nothing is sent at all.
+    if moves and confirm:
+        done = account.transfer(plan.gw, moves, confirmed=True)
+        log_action(log_path, "transfer", {"gw": plan.gw, "moves": moves}, done)
+        result["transfer"] = done
+
+    picks = picks_payload(w.xi, w.bench, w.captain, w.vice, p["position"].to_dict())
+    if confirm:
+        done = account.set_team(picks)
+        log_action(log_path, "set_team", {"gw": plan.gw, "picks": picks}, done)
+        result["team"] = done
+    result["picks"] = picks
+    return result
+
+
+def plan_to_dict(plan: GameweekPlan) -> dict:
+    return {"gw": plan.gw, "deadline": plan.deadline.isoformat(), "state": asdict(plan.state),
+            "weeks": [asdict(w) for w in plan.weeks]}
