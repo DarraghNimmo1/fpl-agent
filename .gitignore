@@ -1,0 +1,19 @@
+# Data stays local. Raw posts, articles and transcripts belong to their authors,
+# and API snapshots get big quickly.
+/data/
+reports/*
+!reports/.gitkeep
+
+.env
+*.joblib
+mlruns/
+mlflow.db
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.DS_Store

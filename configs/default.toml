@@ -1,0 +1,10 @@
+# Anything here overrides the defaults in src/fplagent/config.py
+data_dir = "data"
+history_seasons = ["2022-23", "2023-24", "2024-25", "2025-26"]
+current_season = "2026-27"
+
+horizon = 4
+decay = 0.85
+bench_weight = 0.1
+max_hits_per_gw = 1
+ft_value = 1.5
