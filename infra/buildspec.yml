@@ -1,0 +1,24 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${REPO_URI%%/*}
+      # fetch the Llama weights once and keep them in S3; Lambda reads them from there
+      - |
+        if ! aws s3api head-object --bucket "$BUCKET" --key "$MODEL_KEY" > /dev/null 2>&1; then
+          curl -fL --retry 3 -o /tmp/model.gguf "$MODEL_URL"
+          ls -lh /tmp/model.gguf
+          aws s3 cp /tmp/model.gguf "s3://$BUCKET/$MODEL_KEY"
+        fi
+  build:
+    commands:
+      - docker build -t "$REPO_URI:latest" .
+  post_build:
+    commands:
+      - docker push "$REPO_URI:latest"
+      - |
+        if aws lambda get-function --function-name "$FUNCTION_NAME" > /dev/null 2>&1; then
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" --image-uri "$REPO_URI:latest" > /dev/null
+          echo "function updated"
+        fi

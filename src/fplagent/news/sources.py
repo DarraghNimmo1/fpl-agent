@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 from .fetch import Fetcher
 
 FPL_WORDS = re.compile(r"fantasy|fpl|scout|gameweek|team-news|injur|press-conference|fitness",
-                       re.I)
+                       re.IGNORECASE)
 
 
 @dataclass
@@ -41,7 +41,7 @@ SOURCES = [
     Source("fantasyfootballfix", "index", "https://www.fantasyfootballfix.com/blog-index/",
            url_filter=re.compile(r"/blog-index/[a-z0-9-]+/?$"), note="elite manager team reveals"),
     Source("tacticalfootballanalysis", "rss", "https://tacticalfootballanalysis.com/rss/",
-           url_filter=re.compile(r"fpl", re.I), note="weekly FPL guide; part of it is paywalled"),
+           url_filter=re.compile(r"fpl", re.IGNORECASE), note="weekly FPL guide; part of it is paywalled"),
     Source("fantasysixpack", "rss", "https://fantasysixpack.net/feed/", enabled=False,
            note="refuses automated requests (HTTP 520)"),
 ]
@@ -91,7 +91,7 @@ def _parse_time(text: str | None) -> datetime | None:
         return None
     text = text.strip()
     try:
-        ts = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        ts = datetime.fromisoformat(text)
     except ValueError:
         try:
             ts = parsedate_to_datetime(text)

@@ -36,8 +36,8 @@ class TokenStore(Protocol):
 class FileTokenStore:
     """Local file, readable only by you. Fine for a laptop; AWS uses SSM instead."""
 
-    def __init__(self, path: Path = Path.home() / ".fpl" / "refresh_token"):
-        self.path = Path(path)
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else Path.home() / ".fpl" / "refresh_token"
 
     def load(self) -> str:
         return self.path.read_text().strip()

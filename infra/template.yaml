@@ -1,0 +1,295 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  fpl-agent. One Lambda (container image with llama.cpp), S3 for state, two daily
+  schedules, one-off schedules booked per deadline, SNS email, and a budget action that
+  switches everything off if the month's spend passes the limit.
+
+Parameters:
+  ImageUri:
+    Type: String
+    Default: ""
+    Description: Leave empty on the first deploy; CodeBuild fills it in.
+  EntryId:
+    Type: String
+    Description: FPL team id
+  NotifyEmail:
+    Type: String
+  TopicArn:
+    Type: String
+  BudgetName:
+    Type: String
+    Default: fpl-agent-monthly
+  ModelUrl:
+    Type: String
+    Default: https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+  ModelKey:
+    Type: String
+    Default: models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+  MemorySize:
+    Type: Number
+    Default: 8192
+
+Conditions:
+  HasImage: !Not [!Equals [!Ref ImageUri, ""]]
+
+Resources:
+  DataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub fpl-agent-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: drop-api-cache
+            Prefix: data/cache/
+            Status: Enabled
+            ExpirationInDays: 3
+          - Id: drop-old-source
+            Prefix: build/
+            Status: Enabled
+            ExpirationInDays: 30
+
+  Repo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: fpl-agent
+      LifecyclePolicy:
+        LifecyclePolicyText: >
+          {"rules":[{"rulePriority":1,"description":"keep last 2","selection":
+          {"tagStatus":"any","countType":"imageCountMoreThan","countNumber":2},
+          "action":{"type":"expire"}}]}
+
+  ModeParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /fpl-agent/mode
+      Type: String
+      Value: auto
+      Description: auto = plan, email and act; brief = email only; off = do nothing
+
+  # ---------- build ----------
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: "*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload,
+                         ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage,
+                         ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !GetAtt Repo.Arn
+              - Effect: Allow
+                Action: [lambda:UpdateFunctionCode, lambda:GetFunction]
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:fpl-agent
+
+  Build:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: fpl-agent-build
+      ServiceRole: !GetAtt BuildRole.Arn
+      Source:
+        Type: S3
+        Location: !Sub ${DataBucket}/build/source.zip
+        BuildSpec: infra/buildspec.yml
+      Artifacts: {Type: NO_ARTIFACTS}
+      TimeoutInMinutes: 45
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - {Name: BUCKET, Value: !Ref DataBucket}
+          - {Name: REPO_URI, Value: !GetAtt Repo.RepositoryUri}
+          - {Name: FUNCTION_NAME, Value: fpl-agent}
+          - {Name: MODEL_URL, Value: !Ref ModelUrl}
+          - {Name: MODEL_KEY, Value: !Ref ModelKey}
+      LogsConfig:
+        CloudWatchLogs: {Status: ENABLED, GroupName: /fpl-agent/build}
+
+  # ---------- run ----------
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: fpl-agent-function
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: run
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+              - Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter]
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/fpl-agent/*
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt]
+                Resource: "*"
+                Condition:
+                  StringEquals: {kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"}
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref TopicArn
+              - Effect: Allow
+                Action: [scheduler:CreateSchedule, scheduler:DeleteSchedule, scheduler:GetSchedule]
+                Resource: !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/fpl-*
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SchedulerRole.Arn
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: fpl-agent-scheduler
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:fpl-agent
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/fpl-agent
+      RetentionInDays: 14
+
+  Function:
+    Type: AWS::Lambda::Function
+    Condition: HasImage
+    DependsOn: Logs
+    Properties:
+      FunctionName: fpl-agent
+      PackageType: Image
+      Code: {ImageUri: !Ref ImageUri}
+      Role: !GetAtt FunctionRole.Arn
+      MemorySize: !Ref MemorySize
+      Timeout: 900
+      EphemeralStorage: {Size: 4096}
+      Environment:
+        Variables:
+          BUCKET: !Ref DataBucket
+          TOPIC_ARN: !Ref TopicArn
+          FPL_ENTRY_ID: !Ref EntryId
+          MODEL_KEY: !Ref ModelKey
+          TOKEN_PARAM: /fpl-agent/refresh-token
+          FUNCTION_ARN: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:fpl-agent
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+
+  MorningRun:
+    Type: AWS::Scheduler::Schedule
+    Condition: HasImage
+    Properties:
+      Name: fpl-daily-morning
+      ScheduleExpression: cron(30 6 * * ? *)
+      ScheduleExpressionTimezone: Europe/Dublin
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"task": "daily"}'
+        RetryPolicy: {MaximumRetryAttempts: 0}
+
+  EveningRun:
+    Type: AWS::Scheduler::Schedule
+    Condition: HasImage
+    Properties:
+      Name: fpl-daily-evening
+      ScheduleExpression: cron(30 18 * * ? *)
+      ScheduleExpressionTimezone: Europe/Dublin
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"task": "daily"}'
+        RetryPolicy: {MaximumRetryAttempts: 0}
+
+  # ---------- spending stop ----------
+  DenyEverything:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: fpl-agent-spending-stop
+      Description: Attached automatically by the budget action when spend passes the limit
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Action: "*"
+            Resource: "*"
+
+  BudgetActionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: budgets.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: attach-stop
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+                Resource: [!GetAtt FunctionRole.Arn, !GetAtt SchedulerRole.Arn, !GetAtt BuildRole.Arn]
+
+  SpendingStop:
+    Type: AWS::Budgets::BudgetsAction
+    Properties:
+      BudgetName: !Ref BudgetName
+      NotificationType: ACTUAL
+      ActionType: APPLY_IAM_POLICY
+      ActionThreshold: {Type: PERCENTAGE, Value: 100}
+      ApprovalModel: AUTOMATIC
+      ExecutionRoleArn: !GetAtt BudgetActionRole.Arn
+      Definition:
+        IamActionDefinition:
+          PolicyArn: !Ref DenyEverything
+          Roles: [!Ref FunctionRole, !Ref SchedulerRole, !Ref BuildRole]
+      Subscribers:
+        - {Type: EMAIL, Address: !Ref NotifyEmail}
+
+Outputs:
+  Bucket: {Value: !Ref DataBucket}
+  RepoUri: {Value: !GetAtt Repo.RepositoryUri}

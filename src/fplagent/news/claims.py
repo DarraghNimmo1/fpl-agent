@@ -27,23 +27,23 @@ log = logging.getLogger(__name__)
 
 RULES: list[tuple[ClaimType, re.Pattern]] = [
     (ClaimType.MINUTES_MANAGED, re.compile(
-        r"manag\w* (his )?minutes|minutes (will be )?managed|cameo|eased back|limited minutes", re.I)),
+        r"manag\w* (his )?minutes|minutes (will be )?managed|cameo|eased back|limited minutes", re.IGNORECASE)),
     (ClaimType.FIT, re.compile(
         r"back in (full )?training|trained fully|fit again|available again|back from injury|"
-        r"return(ed|s)? from injury|is back\b|has recovered", re.I)),
+        r"return(ed|s)? from injury|is back\b|has recovered", re.IGNORECASE)),
     (ClaimType.OUT, re.compile(
         r"ruled out|out injured|\bis out\b|\bare out\b|will miss|sidelined|suspended|\binjured\b|"
-        r"out for (the|several|a few) (week|month)|serving a ban", re.I)),
+        r"out for (the|several|a few) (week|month)|serving a ban", re.IGNORECASE)),
     (ClaimType.DOUBT, re.compile(
         r"doubt|fitness test|touch and go|late (fitness )?check|\bknock\b|questionable|"
-        r"assessed|game-time decision", re.I)),
+        r"assessed|game-time decision", re.IGNORECASE)),
     (ClaimType.ROTATION_RISK, re.compile(
         r"rotat|benched|on the bench|off the bench|dropped|rested|starts? (look|looks|is|are|seem) "
         r"uncertain|uncertain starts|playing time|minutes have (declined|dropped)|"
-        r"struggl\w+ for (consistent )?(minutes|playing time)", re.I)),
+        r"struggl\w+ for (consistent )?(minutes|playing time)", re.IGNORECASE)),
     (ClaimType.EXPECTED_START, re.compile(
         r"expected to start|should start|will start|set to start|nailed|guaranteed (a )?start|"
-        r"start(s|ed)? every|regular starter", re.I)),
+        r"start(s|ed)? every|regular starter", re.IGNORECASE)),
 ]
 
 

@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 
 
 def collect(data_dir: Path, since: datetime | None = None, fetcher: Fetcher | None = None,
-            max_per_source: int = 40) -> list[Article]:
-    store = ArticleStore(Path(data_dir) / "news" / "articles")
+            max_per_source: int = 40, known: set[str] | None = None) -> list[Article]:
+    store = ArticleStore(Path(data_dir) / "news" / "articles", known_elsewhere=known)
     fetcher = fetcher or Fetcher()
     since = since or default_since()
     new = []
@@ -64,8 +64,7 @@ def extract_claims(articles: list[Article], players: pd.DataFrame,
         except Exception as exc:  # noqa: BLE001
             log.warning("claim extraction failed for %s: %s", a.url, exc)
             continue
-        for c in got:
-            claims.append(c)
+        claims.extend(got)
     return claims
 
 

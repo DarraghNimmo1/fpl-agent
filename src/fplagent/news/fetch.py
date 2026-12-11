@@ -111,7 +111,7 @@ def _published(soup: BeautifulSoup) -> str | None:
     if not found:
         return None
     try:
-        ts = datetime.fromisoformat(found.replace("Z", "+00:00"))
+        ts = datetime.fromisoformat(found)
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=UTC)
         return ts.astimezone(UTC).isoformat()
@@ -132,7 +132,7 @@ def extract(html: str, url: str, source: str) -> Article:
         text = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
         if len(text) < 30 or text in seen:
             continue
-        if re.search(r"subscribe|sign up|cookie|newsletter|paying subscribers|log in", text, re.I) \
+        if re.search(r"subscribe|sign up|cookie|newsletter|paying subscribers|log in", text, re.IGNORECASE) \
                 and len(text) < 160:
             continue
         seen.add(text)
@@ -142,14 +142,17 @@ def extract(html: str, url: str, source: str) -> Article:
 
 
 class ArticleStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, known_elsewhere: set[str] | None = None):
+        """known_elsewhere: relative paths already stored remotely (e.g. in S3)."""
         self.root = Path(root)
+        self.known_elsewhere = known_elsewhere or set()
 
     def path(self, source: str, url: str) -> Path:
         return self.root / source / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.json"
 
     def has(self, source: str, url: str) -> bool:
-        return self.path(source, url).exists()
+        p = self.path(source, url)
+        return p.exists() or f"{p.parent.name}/{p.name}" in self.known_elsewhere
 
     def save(self, article: Article) -> None:
         p = self.path(article.source, article.url)
