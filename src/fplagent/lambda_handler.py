@@ -100,8 +100,11 @@ def daily(mirror: S3Mirror, settings: Settings, context) -> dict:
     done_path = settings.data_dir / "news" / "llm_done.txt"
     done = set(done_path.read_text().split()) if done_path.exists() else set()
     store = ArticleStore(settings.data_dir / "news" / "articles")
+    # newest first, and club news (injuries, pressers, team news) before opinion pieces
+    priority = {"premierleague": 0}
     todo = sorted((a for a in store.all() if a.key not in done),
-                  key=lambda a: a.published_at or "", reverse=True)
+                  key=lambda a: (priority.get(a.source, 1), -(datetime.fromisoformat(
+                      a.published_at).timestamp() if a.published_at else 0)))
 
     n_claims = n_read = 0
     if todo:
@@ -116,8 +119,11 @@ def daily(mirror: S3Mirror, settings: Settings, context) -> dict:
         names = players["name"].to_dict()
         from .news.claims import Context
 
+        budget = float(ENV("LLM_BUDGET_SECONDS", "480"))  # keeps runs inside the free tier
+        started = time.time()
         for article in todo:
-            if context and context.get_remaining_time_in_millis() < 120_000:
+            out_of_time = context and context.get_remaining_time_in_millis() < 120_000
+            if out_of_time or time.time() - started > budget:
                 break  # leave the rest for the next run
             ctx = Context(article.source, article.url, datetime.fromisoformat(article.published_at))
             claims = extractor.extract(article.text, ctx, linker, names)

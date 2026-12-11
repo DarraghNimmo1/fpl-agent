@@ -81,12 +81,18 @@ class LLM(Protocol):
     def complete_json(self, system: str, user: str) -> str: ...
 
 
-SYSTEM_PROMPT = """You read Fantasy Premier League articles and pull out facts about whether
-named players will play in their next match. Only report what the text says or clearly
-implies about availability or minutes. Ignore transfer advice, prices and opinions about
-how many points someone will score.
+# Cheap filter before the LLM: only sentences that name a player AND use a word that
+# could be about availability. Llama then decides what, if anything, the sentence says.
+# On a CPU, generating tokens is the slow part, so the reply format is kept tiny too.
+AVAILABILITY_WORDS = re.compile(
+    r"injur|\bfit\b|fitness|doubt|bench|\bstart|rotat|minutes|knock|ruled out|\bout\b|\bmiss|"
+    r"return|train|suspen|\bban\b|available|rest(ed|ing)?\b|sidelined|hamstring|ankle|knee|"
+    r"groin|calf|illness|cameo|dropped|recover|press conference", re.IGNORECASE)
 
-claim must be one of:
+SYSTEM_PROMPT = """You read numbered sentences from Fantasy Premier League articles and say
+which ones state whether a named player will play in his next real match.
+
+claim is one of:
   out              injured, suspended, ruled out, not in the squad
   doubt            fitness doubt, late test, knock
   fit              back in training, recovered, available again
@@ -94,56 +100,61 @@ claim must be one of:
   rotation_risk    may be rested or benched, starts uncertain, losing minutes
   minutes_managed  returning from injury, likely only a short appearance
 
-confidence is how firmly the text states it: 0.9 for "ruled out", 0.5 for "could be
-rotated", 0.3 for speculation.
+Ignore transfer tips, captain picks, prices, points predictions, and anything about a
+fantasy manager's own team ("he has Rogers on his bench" is NOT a real-life benching).
+confidence: 0.9 stated as fact, 0.6 likely, 0.3 speculation.
 
-Reply with JSON only: {"claims": [{"player": "<name as in the list>", "claim": "...",
-"confidence": 0.0-1.0, "evidence": "<the key phrase, max 20 words>"}]}. Use an empty
-list if there is nothing about availability."""
+Reply with JSON only, at most 8 items:
+{"claims": [[sentence_number, "player name as listed", "claim", confidence]]}
+Use {"claims": []} if no sentence is about real availability."""
 
 
 class LLMExtractor:
-    def __init__(self, llm: LLM, max_chars: int = 3000):
+    def __init__(self, llm: LLM, max_sentences: int = 25):
         self.llm = llm
-        self.max_chars = max_chars
+        self.max_sentences = max_sentences
 
-    def _batches(self, text: str, linker: PlayerLinker):
-        """Group relevant sentences into chunks small enough for one call."""
-        batch, size, ids = [], 0, set()
+    def candidates(self, text: str, linker: PlayerLinker) -> list[tuple[str, set[int]]]:
+        out = []
         for sent in sentences(text):
+            if not AVAILABILITY_WORDS.search(sent):
+                continue
             pids = linker.players_in(sent)
-            if not pids:
-                continue
-            if size + len(sent) > self.max_chars and batch:
-                yield " ".join(batch), ids
-                batch, size, ids = [], 0, set()
-            batch.append(sent)
-            size += len(sent)
-            ids |= pids
-        if batch:
-            yield " ".join(batch), ids
+            if pids and len(pids) <= 4:
+                out.append((sent, pids))
+        return out[: self.max_sentences]
 
-    def extract(self, text: str, ctx: Context, linker: PlayerLinker, names: dict[int, str] | None = None
-                ) -> list[Claim]:
+    def extract(self, text: str, ctx: Context, linker: PlayerLinker,
+                names: dict[int, str] | None = None) -> list[Claim]:
         names = names or {}
+        cands = self.candidates(text, linker)
+        if not cands:
+            return []  # no LLM call at all
+        listed: dict[str, int] = {}
+        lines = []
+        for i, (sent, pids) in enumerate(cands, start=1):
+            for pid in pids:
+                listed[names.get(pid, str(pid))] = pid
+            lines.append(f"{i}. {sent}")
+        user = "Players: " + "; ".join(listed) + "\n\nSentences:\n" + "\n".join(lines)
+        try:
+            raw = json.loads(_first_json(self.llm.complete_json(SYSTEM_PROMPT, user)))
+        except ValueError as exc:
+            log.warning("Unparseable LLM reply for %s: %s", ctx.url, exc)
+            return []
         claims = []
-        for chunk, pids in self._batches(text, linker):
-            listed = {names.get(pid, str(pid)): pid for pid in pids}
-            user = ("Players mentioned: " + ", ".join(listed) + "\n\nText:\n" + chunk)
+        for item in raw.get("claims", []):
             try:
-                raw = json.loads(_first_json(self.llm.complete_json(SYSTEM_PROMPT, user)))
-            except (ValueError, KeyError) as exc:
-                log.warning("Unparseable LLM reply for %s: %s", ctx.url, exc)
-                continue
-            for item in raw.get("claims", []):
-                pid = listed.get(item.get("player")) or _match_one(item.get("player", ""), linker)
-                try:
-                    claims.append(Claim(player_id=pid, claim=ClaimType(item["claim"]),
-                                        confidence=float(item.get("confidence", 0.5)),
-                                        source=ctx.source, published_at=ctx.published_at,
-                                        evidence=str(item.get("evidence", ""))[:280]))
-                except (ValueError, TypeError, KeyError):
-                    continue  # unknown claim type or player: drop it rather than guess
+                num, player, kind, conf = item[0], item[1], item[2], item[3]
+                sent, pids = cands[int(num) - 1]
+                pid = listed.get(player) or _match_one(player, linker)
+                if pid not in pids:
+                    continue  # the model named someone who isn't in that sentence
+                claims.append(Claim(player_id=pid, claim=ClaimType(kind), confidence=float(conf),
+                                    source=ctx.source, published_at=ctx.published_at,
+                                    evidence=sent[:280]))
+            except (ValueError, TypeError, KeyError, IndexError):
+                continue  # malformed item: drop it rather than guess
         return claims
 
 

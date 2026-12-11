@@ -54,15 +54,26 @@ class FakeLLM:
 
 
 def test_llm_extractor_parses_and_drops_junk():
-    reply = ('Sure! {"claims": [{"player": "Konsa (AVL)", "claim": "rotation_risk", '
-             '"confidence": 0.6, "evidence": "may start if Saliba plays midweek"}, '
-             '{"player": "Nobody", "claim": "out", "confidence": 0.9, "evidence": "x"}, '
-             '{"player": "Konsa (AVL)", "claim": "on_holiday", "confidence": 0.9, "evidence": "x"}]}')
+    reply = ('{"claims": [[1, "Konsa (AVL)", "rotation_risk", 0.6], '
+             '[1, "Nobody", "out", 0.9], [1, "Konsa (AVL)", "on_holiday", 0.9], '
+             '[7, "Konsa (AVL)", "out", 0.9], [1, "Gabriel (ARS)", "out", 0.9]]}')
     llm = FakeLLM(reply)
-    text = "Konsa may only start if Saliba plays against Real Madrid on Wednesday."
-    claims = LLMExtractor(llm).extract(text, CTX, PlayerLinker(PLAYERS), names={3: "Konsa (AVL)"})
+    text = ("Konsa may only start if Saliba plays against Real Madrid on Wednesday. "
+            "Gabriel, Martinelli and Gross all look like great picks this week.")
+    claims = LLMExtractor(llm).extract(text, CTX, PlayerLinker(PLAYERS),
+                                       names={3: "Konsa (AVL)", 1: "Gabriel (ARS)"})
     assert llm.calls == 1
+    # unknown player, unknown claim type, bad sentence number, and a player who isn't
+    # in that sentence are all dropped
     assert [(c.player_id, c.claim) for c in claims] == [(3, ClaimType.ROTATION_RISK)]
+    assert claims[0].evidence.startswith("Konsa may only start")
+
+
+def test_llm_not_called_without_candidate_sentences():
+    llm = FakeLLM('{"claims": []}')
+    text = "Gabriel, Martinelli and Gross all look like great picks this week."
+    assert LLMExtractor(llm).extract(text, CTX, PlayerLinker(PLAYERS)) == []
+    assert llm.calls == 0
 
 
 def test_extract_article_text_and_date():

@@ -29,7 +29,7 @@ class LlamaCpp:
         out = self.llm.create_chat_completion(
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             temperature=0.0,
-            max_tokens=400,
+            max_tokens=300,
             response_format={"type": "json_object"},  # grammar-constrained: always valid JSON
         )
         return out["choices"][0]["message"]["content"]
