@@ -27,7 +27,10 @@ PLAYER_STATS = [
 ]
 WINDOWS = (3, 6, 12)
 TEAM_STATS = ["goals_for", "goals_against", "xg_for", "xg_against"]
-TEAM_WINDOW = 6
+TEAM_WINDOW = 10
+# Six games of xG is a noisy read on a team, so strength is shrunk toward the league
+# average as if we'd also seen TEAM_PRIOR_GAMES perfectly average matches.
+TEAM_PRIOR_GAMES = 4
 
 
 def add_outcome_flags(df: pd.DataFrame) -> pd.DataFrame:
@@ -92,12 +95,20 @@ def team_states(df: pd.DataFrame) -> pd.DataFrame:
     tf = tf.merge(opp, on=["season", "fixture", "opponent_id"], how="left")
     tf = tf.sort_values("kickoff_time")
     grouped = tf.groupby(["season", "team_id"])
+    n = grouped.cumcount().clip(upper=TEAM_WINDOW - 1) + 1
     for col in TEAM_STATS:
-        tf[f"team_{col}"] = grouped[col].transform(
-            lambda s: s.rolling(TEAM_WINDOW, min_periods=1).mean()
-        )
+        prior = _season_prior(tf, col)
+        total = grouped[col].transform(lambda s: s.rolling(TEAM_WINDOW, min_periods=1).sum())
+        tf[f"team_{col}"] = (total + TEAM_PRIOR_GAMES * prior) / (n + TEAM_PRIOR_GAMES)
     keep = ["season", "team_id", "kickoff_time"] + [f"team_{c}" for c in TEAM_STATS]
     return tf[keep].sort_values("kickoff_time").reset_index(drop=True)
+
+
+def _season_prior(tf: pd.DataFrame, col: str) -> pd.Series:
+    """League average from earlier seasons only (the first season has to use its own)."""
+    by_season = tf.groupby("season")[col].mean().sort_index()
+    earlier = by_season.expanding().mean().shift(1).fillna(by_season.iloc[0])
+    return tf["season"].map(earlier)
 
 
 def _attach_team_strength(df: pd.DataFrame, states: pd.DataFrame) -> pd.DataFrame:
@@ -116,13 +127,14 @@ def _attach_team_strength(df: pd.DataFrame, states: pd.DataFrame) -> pd.DataFram
 
     out = pd.DataFrame(index=df.index)
     for col in team_cols:
-        prior = states[col].mean()  # league average for the first week of a season
+        prior = states[col].mean()  # only used before a team's first match of the season
         opp_col = col.replace("team_", "opp_")
         out[col] = both[col].fillna(prior).to_numpy()
         out[opp_col] = both[opp_col].fillna(prior).to_numpy()
-    # the two numbers that matter most for attackers and defenders respectively
-    out["attack_vs_defence"] = out["team_xg_for"] - out["opp_xg_against"]
-    out["defence_vs_attack"] = out["team_xg_against"] - out["opp_xg_for"]
+    # the two numbers that matter most for attackers and defenders respectively:
+    # how much we create plus how much they usually let in, and the reverse
+    out["attack_vs_defence"] = out["team_xg_for"] + out["opp_xg_against"]
+    out["defence_vs_attack"] = out["team_xg_against"] + out["opp_xg_for"]
     return out
 
 

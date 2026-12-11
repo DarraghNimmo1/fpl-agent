@@ -158,15 +158,24 @@ def cmd_backtest(args) -> None:
 
 
 def cmd_plan(args) -> None:
-    from .data.fpl_api import FPLClient, load_snapshot, next_gameweek, players_frame, save_snapshot
+    from .data.entry import current_state
+    from .data.fpl_api import (
+        FPLClient,
+        load_snapshot,
+        next_gameweek,
+        players_frame,
+        save_snapshot,
+        teams_frame,
+    )
     from .data.history import current_season_matches, future_rows, load_history
-    from .optimise import SquadState, plan_transfers
+    from .optimise import plan_transfers
     from .pipeline import forecast
 
     settings = _settings(args)
     entry_id = args.entry or os.environ.get("FPL_ENTRY_ID")
     if not entry_id:
         raise SystemExit("Set FPL_ENTRY_ID in .env or pass --entry")
+    entry_id = int(entry_id)
 
     client = FPLClient()
     bootstrap, fixtures = load_snapshot(save_snapshot(client, settings.data_dir))
@@ -179,16 +188,31 @@ def cmd_plan(args) -> None:
                                          settings.data_dir / "cache")
     upcoming = future_rows(bootstrap, fixtures, horizon, settings.current_season)
     players = players_frame(bootstrap)
+    teams = teams_frame(bootstrap)
+    players["name"] = players["web_name"] + " (" + players["team_id"].map(teams["short_name"]) + ")"
+
+    state, info = current_state(client, entry_id, gw - 1, players, this_season)
+    if args.free_transfers is not None:
+        state.free_transfers = args.free_transfers
+    entry = info["entry"]
+    print(f"{entry['name']} | {entry['player_first_name']} {entry['player_last_name']} | "
+          f"overall rank {entry.get('summary_overall_rank')}")
+    print(f"Squad after GW{gw - 1}: bank £{state.bank / 10:.1f}m, "
+          f"{state.free_transfers} free transfer(s)")
 
     fc = forecast(pd.concat([past, this_season], ignore_index=True), upcoming, settings,
                   players=players)
+    nxt = fc.fixtures[fc.fixtures["gw"] == gw].groupby("player_id").agg(
+        p_start=("p_start", "mean"), xp=("xp", "sum"))
+    print(f"\nCurrent squad, GW{gw} forecast")
+    for pid in sorted(state.squad, key=lambda p: ("GKP", "DEF", "MID", "FWD").index(players.at[p, "position"])):
+        row = nxt.loc[pid] if pid in nxt.index else None
+        flag = players.at[pid, "news"] or ""
+        print(f"  {players.at[pid, 'position']:<4}{players.at[pid, 'name']:<24}"
+              f"£{players.at[pid, 'now_cost'] / 10:<5.1f}"
+              f"start {0 if row is None else row['p_start']:.0%}  xP {0 if row is None else row['xp']:.1f}"
+              f"  {flag}")
 
-    picks = client.entry_picks(int(entry_id), gw - 1)
-    squad = [p["element"] for p in picks["picks"]]
-    bank = picks["entry_history"]["bank"]
-    # The public API doesn't show selling prices or banked free transfers; the signed-in
-    # client will. Until then: current price, and free transfers from the command line.
-    state = SquadState(squad=squad, bank=bank, free_transfers=args.free_transfers)
     plans = plan_transfers(players, fc.xp, state, settings, captain_xp=fc.captain_xp)
     print_plan(plans, players, fc.xp)
 
@@ -220,7 +244,8 @@ def main(argv=None) -> None:
 
     p = sub.add_parser("plan", help="plan transfers for your team (dry run)")
     p.add_argument("--entry", help="FPL team id (defaults to FPL_ENTRY_ID)")
-    p.add_argument("--free-transfers", type=int, default=1)
+    p.add_argument("--free-transfers", type=int, default=None,
+                   help="override the free transfers worked out from your history")
     p.set_defaults(func=cmd_plan)
 
     args = parser.parse_args(argv)

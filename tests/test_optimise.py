@@ -99,3 +99,19 @@ def test_house_rules_one_transfer_no_hits(market):
     assert stars[0] in plans[0].buy or stars[1] in plans[0].buy
     for k, week in enumerate(plans):
         check_rules(players, squad_after(start.buy, plans, k), week)
+
+
+def test_free_transfers_and_selling_price():
+    from fplagent.data.entry import free_transfers, selling_price
+
+    def ev(gw, n=0, cost=0):
+        return {"event": gw, "event_transfers": n, "event_transfers_cost": cost}
+
+    hist = {"current": [ev(1, 0), ev(2, 0), ev(3, 1), ev(4, 3, 4), ev(5, 0)],
+            "chips": [{"event": 6, "name": "wildcard"}]}
+    # after GW1: 1; GW2 none used: 2; GW3 one used: 2; GW4 two free + one hit: 1; GW5: 2
+    assert free_transfers(hist) == 2
+    hist["current"].append(ev(6, 9))  # wildcard week doesn't spend them
+    assert free_transfers(hist) == 3
+    assert selling_price(60, 63) == 61
+    assert selling_price(60, 57) == 57

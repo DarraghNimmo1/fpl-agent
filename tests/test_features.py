@@ -12,7 +12,8 @@ def test_a_match_never_sees_its_own_result(matches):
 
     changed = matches.copy()
     changed.loc[row, ["total_points", "minutes", "expected_goals", "bps"]] = [25, 1, 3.0, 99]
-    changed.loc[changed["fixture"] == changed.at[row, "fixture"], ["team_h_score", "team_a_score"]] = [9, 9]
+    same_match = (changed["fixture"] == changed.at[row, "fixture"]) & (changed["season"] == season)
+    changed.loc[same_match, ["team_h_score", "team_a_score"]] = [9, 9]
     after = build_features(changed).loc[row, feature_columns()]
 
     pd.testing.assert_series_equal(before, after, check_names=False)
