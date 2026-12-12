@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..finetune.dataset import LABELS, PRIOR_LINE, PROMPT, WINDOW_HOURS, mentions
+from ..finetune.dataset import LABELS, PRIOR_LINE, PROMPT, TRAINING_URLS, WINDOW_HOURS, mentions
 from .fetch import Article
 
 log = logging.getLogger(__name__)
@@ -154,6 +154,8 @@ class WeeklyReader:
         for a in self.articles:
             if not a.published_at or (self.sources and a.source not in self.sources):
                 continue
+            if a.source == "premierleague" and not TRAINING_URLS.search(a.url):
+                continue  # e.g. The Scout's FPL tips: not the kind of article it learned from
             t = _utc(a.published_at)
             if start <= t < deadline:
                 keep.append(a)

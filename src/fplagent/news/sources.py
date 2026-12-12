@@ -18,7 +18,8 @@ from bs4 import BeautifulSoup
 
 from .fetch import Fetcher
 
-FPL_WORDS = re.compile(r"fantasy|fpl|scout|gameweek|team-news|injur|press-conference|fitness",
+FPL_WORDS = re.compile(r"fantasy|fpl|scout|gameweek|team-news|injur|press-conference|fitness"
+                       r"|ruled-out|doubt|squad-news|predicted-line",
                        re.IGNORECASE)
 
 

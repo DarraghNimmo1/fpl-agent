@@ -19,13 +19,14 @@ log = logging.getLogger(__name__)
 
 
 def collect(data_dir: Path, since: datetime | None = None, fetcher: Fetcher | None = None,
-            max_per_source: int = 40, known: set[str] | None = None) -> list[Article]:
+            max_per_source: int = 40, known: set[str] | None = None,
+            sources: set[str] | None = None) -> list[Article]:
     store = ArticleStore(Path(data_dir) / "news" / "articles", known_elsewhere=known)
     fetcher = fetcher or Fetcher()
     since = since or default_since()
     new = []
     for source in SOURCES:
-        if not source.enabled:
+        if not source.enabled or (sources and source.name not in sources):
             continue
         try:
             found = discover(source, fetcher, since)

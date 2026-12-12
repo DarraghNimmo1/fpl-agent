@@ -28,6 +28,10 @@ Parameters:
   MemorySize:
     Type: Number
     Default: 8192
+  GitHubRepo:
+    Type: String
+    Default: DarraghNimmo1/fpl-agent
+    Description: the repo whose main branch may upload premierleague.com news
 
 Conditions:
   HasImage: !Not [!Equals [!Ref ImageUri, ""]]
@@ -286,6 +290,44 @@ Resources:
             Action: "*"
             Resource: "*"
 
+  # premierleague.com refuses requests from AWS, so a GitHub Actions job collects club
+  # team news (.github/workflows/news.yml). It signs in with GitHub's OIDC token, no
+  # stored keys, and can only list and add files in the bucket's premierleague news folder.
+  GitHubOidc:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  NewsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: fpl-agent-github-news
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Federated: !Ref GitHubOidc}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: premierleague-news-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${DataBucket.Arn}/data/news/articles/premierleague/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+                Condition:
+                  StringLike: {s3:prefix: "data/news/articles/premierleague/*"}
+
   BudgetActionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -303,7 +345,7 @@ Resources:
               - Effect: Allow
                 Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
                 Resource: [!GetAtt FunctionRole.Arn, !GetAtt SchedulerRole.Arn, !GetAtt BuildRole.Arn,
-                           !GetAtt TrainingRole.Arn]
+                           !GetAtt TrainingRole.Arn, !GetAtt NewsRole.Arn]
 
   SpendingStop:
     Type: AWS::Budgets::BudgetsAction
@@ -317,7 +359,8 @@ Resources:
       Definition:
         IamActionDefinition:
           PolicyArn: !Ref DenyEverything
-          Roles: [!Ref FunctionRole, !Ref SchedulerRole, !Ref BuildRole, !Ref TrainingRole]
+          Roles: [!Ref FunctionRole, !Ref SchedulerRole, !Ref BuildRole, !Ref TrainingRole,
+                  !Ref NewsRole]
       Subscribers:
         - {Type: EMAIL, Address: !Ref NotifyEmail}
 

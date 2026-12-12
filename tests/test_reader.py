@@ -68,9 +68,11 @@ def _article(url, text, hours_before, source="premierleague"):
 
 
 def test_weekly_reader_reads_window_and_caches(tmp_path):
-    arts = [_article("a", "Saka has been ruled out with a hamstring injury.", 30),
-            _article("b", "Rice trained fully on Thursday.", 50),
-            _article("old", "Rice is ruled out for a month.", 200)]  # outside 96h: ignored
+    pl = "https://www.premierleague.com/en/news/"
+    arts = [_article(pl + "1/team-news-saka-out", "Saka has been ruled out with a hamstring injury.", 30),
+            _article(pl + "2/arsenal-press-conference", "Rice trained fully on Thursday.", 50),
+            _article(pl + "3/injury-news-rice", "Rice is ruled out for a month.", 200),  # too old
+            _article(pl + "4/the-scout-captain-picks", "Rice is ruled out for a month.", 20)]  # not club news
     linker = PlayerLinker(_players())
     names = {1: "Saka (ARS)", 2: "Rice (ARS)"}
     nxt = pd.DataFrame({"player_id": [1, 2], "p_start": [0.9, 0.85], "p_sub": [0.05, 0.1]})

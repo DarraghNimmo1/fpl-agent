@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +65,10 @@ def outcomes(matches: pd.DataFrame) -> pd.DataFrame:
     return label.rename("label").reset_index()
 
 
+# premierleague.com URLs the training set was drawn from (club team news, injury
+# updates, press conferences); the live reader keeps to the same kinds of article
+TRAINING_URLS = re.compile(r"team-news|injur|press-conference|fitness|ruled-out|doubt"
+                           r"|squad-news|predicted-line", re.IGNORECASE)
 WINDOW_HOURS = 96  # articles this close to a deadline count as news for that gameweek
 
 
