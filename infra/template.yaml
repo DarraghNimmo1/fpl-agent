@@ -58,10 +58,12 @@ Resources:
     Properties:
       RepositoryName: fpl-agent
       LifecyclePolicy:
+        # Only untagged images expire. A count-based rule would eventually delete the
+        # image the live Lambda runs on.
         LifecyclePolicyText: >
-          {"rules":[{"rulePriority":1,"description":"keep last 2","selection":
-          {"tagStatus":"any","countType":"imageCountMoreThan","countNumber":2},
-          "action":{"type":"expire"}}]}
+          {"rules":[{"rulePriority":1,"description":"drop untagged images after a day",
+          "selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days",
+          "countNumber":1},"action":{"type":"expire"}}]}
 
   ModeParam:
     Type: AWS::SSM::Parameter
@@ -243,6 +245,34 @@ Resources:
         Input: '{"task": "daily"}'
         RetryPolicy: {MaximumRetryAttempts: 0}
 
+  # ---------- fine-tuning ----------
+  TrainingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: fpl-agent-training
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sagemaker.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: train
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+              - Effect: Allow
+                Action: [ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer,
+                         ecr:BatchCheckLayerAvailability]
+                Resource: "*"
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents,
+                         logs:DescribeLogStreams, cloudwatch:PutMetricData]
+                Resource: "*"
+
   # ---------- spending stop ----------
   DenyEverything:
     Type: AWS::IAM::ManagedPolicy
@@ -272,7 +302,8 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
-                Resource: [!GetAtt FunctionRole.Arn, !GetAtt SchedulerRole.Arn, !GetAtt BuildRole.Arn]
+                Resource: [!GetAtt FunctionRole.Arn, !GetAtt SchedulerRole.Arn, !GetAtt BuildRole.Arn,
+                           !GetAtt TrainingRole.Arn]
 
   SpendingStop:
     Type: AWS::Budgets::BudgetsAction
@@ -286,7 +317,7 @@ Resources:
       Definition:
         IamActionDefinition:
           PolicyArn: !Ref DenyEverything
-          Roles: [!Ref FunctionRole, !Ref SchedulerRole, !Ref BuildRole]
+          Roles: [!Ref FunctionRole, !Ref SchedulerRole, !Ref BuildRole, !Ref TrainingRole]
       Subscribers:
         - {Type: EMAIL, Address: !Ref NotifyEmail}
 
