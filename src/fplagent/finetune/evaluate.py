@@ -69,6 +69,32 @@ def compare(results_dir: Path, stats: pd.DataFrame) -> pd.DataFrame:
     return res.round(4)
 
 
+def cv_stack(df: pd.DataFrame, llm_col: str = "p_tuned", stats_col: str = "p_start_stats",
+             unsure: tuple[float, float] = (0.15, 0.85)) -> pd.DataFrame:
+    """Leave-one-gameweek-out version of the stack, over valid + test together.
+
+    With only ~10 gameweeks the single valid/test split is noisy, so each gameweek is
+    scored by a stack fitted on all the others. Also reports the slice where the stats
+    model is unsure, which is where news should matter most.
+    """
+    df = df.copy()
+    df["y"] = (df["label"] == "start").astype(int)
+    x = np.column_stack([_logit(df[stats_col]), _logit(df[llm_col])])
+    df["p_cv"] = np.nan
+    for gw in df["gw"].unique():
+        held = (df["gw"] == gw).to_numpy()
+        m = LogisticRegression(C=1.0).fit(x[~held], df.loc[~held, "y"])
+        df.loc[held, "p_cv"] = m.predict_proba(x[held])[:, 1]
+    rows = {}
+    for name, mask in (("all", np.ones(len(df), bool)),
+                       ("stats unsure", df[stats_col].between(*unsure).to_numpy())):
+        sub = df[mask]
+        for label, col in (("stats", stats_col), ("fine-tuned LLM", llm_col),
+                           ("stats + fine-tuned (CV)", "p_cv")):
+            rows[(name, label)] = scores(sub["y"].to_numpy(), sub[col].to_numpy())
+    return pd.DataFrame(rows).T.round(4)
+
+
 def headline(res: pd.DataFrame) -> str:
     s, b = res.loc["stats", "brier"], res.loc["stats + fine-tuned", "brier"]
     change = 100 * (s - b) / s if s else math.nan

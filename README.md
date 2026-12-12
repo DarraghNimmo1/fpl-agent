@@ -24,7 +24,7 @@ flowchart LR
     A[FPL API<br/>daily snapshots] --> F[Features<br/>leak-free rolling form,<br/>team strength]
     H[Past seasons<br/>vaastav archive] --> F
     F --> M[Points model<br/>P start / P sub /<br/>points if starts]
-    N[News, pressers,<br/>podcasts] --> L[Local LLM<br/>extracts claims]
+    N[Team news, injury<br/>updates, pressers] --> L[Fine-tuned Llama 3.2 3B<br/>reads the news]
     L --> V[Availability layer<br/>claims + FPL flags<br/>adjust P start]
     M --> V
     V --> O[Transfer planner<br/>multi-week MILP]
@@ -80,18 +80,42 @@ gameweek, when FPL's form-based number already included that week's points, so i
 excluded as a baseline (`backtest.leak_check`). The fair FPL comparison comes from
 `ep_next` in the pre-deadline snapshots this project now saves daily.
 
-**Does reading the news help?** This one can't be backtested honestly. The LLM may
-already know how last season went, and old tweets and articles weren't saved with
-timestamps. So it runs live from now to the end of the season, with three shadow teams
-making decisions from the same starting squad:
+**Does reading the news help?** I first assumed this couldn't be tested offline. Two
+things changed my mind. Llama 3.2's training data stops at the end of 2023, so it has
+never seen 2025/26 or this season. And the Premier League website dates every team-news
+article, injury update and press-conference write-up. So for each article published
+before a deadline, every player it mentions becomes one example, labelled with what FPL
+says actually happened that gameweek: started, came off the bench, or didn't play. No
+hand labelling, and anyone can rebuild the set (`finetune/dataset.py`).
 
-1. stats model only
-2. stats model + FPL injury flags
-3. everything, including the LLM's reading of the news
+That gave 2,038 examples from 1,333 articles. Training used 2025/26 plus gameweeks 1-4
+of this season. Gameweeks 5-14 were held out.
 
-Every decision is logged with a timestamp before the deadline.
+Out of the box, Llama 3.2 3B was hopeless at this (3-class log loss 2.14, worse than
+guessing). After a QLoRA fine-tune (`finetune/train.py`, about 45 minutes on a spot T4 GPU,
+roughly $0.40) it dropped to 0.67. A first version that only saw the news, not the stats,
+couldn't beat the stats model on its own and added almost nothing when blended with it
+(+1.6%). The version that worked puts the stats model's own estimate into the prompt
+("Stats model's chance he starts: 31%"), so the LLM learns to adjust a number rather
+than guess from scratch.
 
-Results will go here as the season goes on.
+Did he start? Brier score on the 483 held-out player-gameweeks where an article
+mentioned the player, lower is better:
+
+| Forecast | GW 5-14 | GW 5-8 | GW 9-14 |
+|---|---|---|---|
+| Always say 40% | 0.239 | | |
+| Stats model | 0.126 | 0.157 | 0.107 |
+| Fine-tuned Llama, on its own | 0.125 | 0.131 | 0.120 |
+| Average of the two (log-odds) | **0.112** | **0.127** | **0.103** |
+
+The blend has no fitted weights, so nothing was tuned on the test weeks. It's 11% better
+than the stats model (90% interval 4% to 20%, bootstrapping whole gameweeks) and wins in
+7 of 10 weeks. Most of the gain comes early in the season, when the stats model has
+little current-season data to go on. From gameweek 9 on, the gain is about 4%.
+
+Next is the live test: from now to the end of the season, the stats-only team and the
+team with news both run, and every decision is logged before the deadline.
 
 ## Running it
 
@@ -107,6 +131,30 @@ fpl plan --free-transfers 1
 fpl snapshot             # run daily (cron / scheduler) to build the point-in-time record
 ```
 
+## Running on AWS
+
+It runs my actual team, for less than $2 a month, set up entirely from a browser on a
+tablet (`infra/`, one CloudFormation stack).
+
+- **Lambda** (container image, 8 GB): the whole agent, plus Llama 3.2 3B Instruct
+  (Q4_K_M) running on CPU through llama.cpp. No paid LLM API.
+- **EventBridge Scheduler**: a daily run at 06:30 and 18:30 saves a snapshot, collects
+  news and, when a deadline is close, books two one-off runs. Two hours before the
+  deadline it emails me a briefing (SNS): the transfer, the XI, captain, bench order and
+  the news it read. One hour before, it makes the transfer and sets the team.
+- **House rules** on top of FPL's: at most one transfer a week and never a points hit.
+- **Off switch**: an SSM parameter set to `auto`, `brief` (email only) or `off`.
+- **Login**: FPL's refresh token lives in SSM as a SecureString. It rotates on every
+  use, so the agent writes the new one back each time.
+- **Spending cap**: an AWS Budget of $2 a month. If actual spend reaches it, a deny-all
+  IAM policy is attached automatically to every role the stack uses, so it stops itself.
+- **CodeBuild** builds the image, so no Docker is needed locally. The fine-tune runs as
+  a SageMaker training job on a spot GPU with a hard time limit.
+
+One thing I learned the hard way: FPL's transfer endpoint has no dry run. A request
+with `confirmed: false` still makes the transfer. `account.transfer` now refuses to send
+anything unless it's explicitly confirmed.
+
 ## Layout
 
 ```
@@ -117,18 +165,24 @@ src/fplagent/
   backtest.py    walk-forward evaluation
   availability.py  news claims + FPL flags -> adjusted probabilities
   optimise.py    multi-week transfer MILP
+  news/          polite crawler, player linking, rule and LLM claim extractors
+  finetune/      dataset from FPL outcomes, QLoRA training, SageMaker launch, evaluation
+  account.py     signed-in FPL calls (team, transfers)
+  agent.py       plan, briefing, execute
+  lambda_handler.py  scheduled entry point
   pipeline.py    glue
   cli.py         `fpl ...` commands
+infra/           CloudFormation, Dockerfile, CodeBuild spec
 tests/           including a fake-API run of the live path
 ```
 
 ## Status
 
-Done: data pipeline, points model, backtest, availability layer, transfer planner.
+Done: points model and backtest, transfer planner, news collection, claim extraction,
+the AWS deployment (live since GW15), and the fine-tuned news reader.
 
-Next: news ingestion and the LLM claim extractor (Llama via Ollama, running
-locally), the chat interface over the agent's decisions, signed-in transfers, and a
-weekly schedule.
+Next: put the fine-tuned model into the weekly run, then the live comparison against the
+stats-only team, and a chat page over the agent's decisions.
 
 ## Notes
 

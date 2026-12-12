@@ -32,8 +32,9 @@ from ..news.players import PlayerLinker, sentences
 log = logging.getLogger(__name__)
 
 LABELS = ("start", "bench", "out")
-PROMPT = ("Player: {player}\nNews written before the deadline:\n{news}\n\n"
+PROMPT = ("Player: {player}\n{prior_line}News written before the deadline:\n{news}\n\n"
           "Will he start his team's next Premier League match? Answer start, bench or out.")
+PRIOR_LINE = "Stats model's chance he starts (recent minutes only, no news): {p:.0%}\n"
 
 
 @dataclass
@@ -46,9 +47,11 @@ class Example:
     label: str
     source_url: str
     hours_before: float
+    prior: float | None = None  # stats model's P(start), if we give the LLM a starting point
 
     def prompt(self) -> str:
-        return PROMPT.format(player=self.player, news=self.news)
+        line = PRIOR_LINE.format(p=self.prior) if self.prior is not None else ""
+        return PROMPT.format(player=self.player, news=self.news, prior_line=line)
 
 
 def outcomes(matches: pd.DataFrame) -> pd.DataFrame:
@@ -62,11 +65,14 @@ def outcomes(matches: pd.DataFrame) -> pd.DataFrame:
 
 
 def build(articles_dir: Path, deadlines: pd.DataFrame, players: dict[str, pd.DataFrame],
-          results: pd.DataFrame, max_sentences: int = 3, require_keyword: bool = True) -> list[Example]:
+          results: pd.DataFrame, max_sentences: int = 3, require_keyword: bool = True,
+          prior: dict | None = None) -> list[Example]:
     """
     deadlines  season, gw, deadline (UTC)
     players    season -> FPL player table (index id; name, web_name, team short name...)
     results    season, gw, player_id, label
+    prior      optional {(season, gw, player_id): P(start)} from the stats model, computed
+               walk-forward so it only uses matches before that gameweek
     """
     linkers = {s: PlayerLinker(p) for s, p in players.items()}
     names = {s: (p["web_name"] + " (" + p["team_short"] + ")").to_dict() for s, p in players.items()}
@@ -93,9 +99,12 @@ def build(articles_dir: Path, deadlines: pd.DataFrame, players: dict[str, pd.Dat
             label = outcome.get((season, gw, pid))
             if label is None:
                 continue  # blank gameweek for his team, or he wasn't registered
+            p0 = prior.get((season, gw, int(pid))) if prior is not None else None
+            if prior is not None and p0 is None:
+                continue
             examples.append(Example(season, gw, int(pid), names[season].get(pid, str(pid)),
                                     " ".join(sents[:max_sentences])[:900], label, art.url,
-                                    round(hours, 1)))
+                                    round(hours, 1), p0))
     return examples
 
 
