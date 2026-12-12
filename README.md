@@ -152,6 +152,10 @@ tablet (`infra/`, one CloudFormation stack).
   use, so the agent writes the new one back each time.
 - **Spending cap**: an AWS Budget of $2 a month. If actual spend reaches it, a deny-all
   IAM policy is attached automatically to every role the stack uses, so it stops itself.
+- **GitHub Actions** collects premierleague.com team news three times a day, because
+  that site turns away requests from AWS (`.github/workflows/news.yml`). It signs in to
+  AWS with GitHub's OIDC token, so there are no stored keys, and its role can only list
+  and add files in one S3 folder, only from this repo's main branch.
 - **CodeBuild** builds the image, so no Docker is needed locally. The fine-tune runs as
   a SageMaker training job on a spot GPU with a hard time limit.
 
@@ -186,8 +190,10 @@ Done: points model and backtest, transfer planner, news collection, claim extrac
 the AWS deployment (live since GW15), and the fine-tuned news reader.
 
 The news reader runs every gameweek in shadow mode: its numbers go in the email but not
-into the plan yet (`/fpl-agent/news-reader` switches it). Next: get club team news to it
-from inside AWS, switch it on, and a chat page over the agent's decisions.
+into the plan yet (`/fpl-agent/news-reader` switches it). Next: check its logged readings
+against what happened and switch it on if they hold up, get text out of the ~40% of club
+news pages the extractor currently comes back empty on, and a chat page over the agent's
+decisions.
 
 ## Notes
 

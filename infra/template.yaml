@@ -63,6 +63,18 @@ Resources:
     Type: AWS::ECR::Repository
     Properties:
       RepositoryName: fpl-agent
+      # Lambda pulls the image with its own service principal. It adds this policy itself
+      # when a function is created, but a stack update that doesn't list it removes it.
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaECRImageRetrievalPolicy
+            Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+            Condition:
+              StringLike:
+                aws:sourceArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:*
       LifecyclePolicy:
         # Only untagged images expire. A count-based rule would eventually delete the
         # image the live Lambda runs on.
