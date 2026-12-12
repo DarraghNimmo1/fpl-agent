@@ -40,7 +40,7 @@ def scores(y: np.ndarray, p: np.ndarray) -> dict:
     p = np.clip(p, 1e-4, 1 - 1e-4)
     return {"brier": float(np.mean((p - y) ** 2)),
             "log_loss": float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))),
-            "n": int(len(y))}
+            "n": len(y)}
 
 
 def compare(results_dir: Path, stats: pd.DataFrame) -> pd.DataFrame:
