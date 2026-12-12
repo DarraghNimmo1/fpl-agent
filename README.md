@@ -114,8 +114,12 @@ than the stats model (90% interval 4% to 20%, bootstrapping whole gameweeks) and
 7 of 10 weeks. Most of the gain comes early in the season, when the stats model has
 little current-season data to go on. From gameweek 9 on, the gain is about 4%.
 
-Next is the live test: from now to the end of the season, the stats-only team and the
-team with news both run, and every decision is logged before the deadline.
+**In the weekly run.** The adapter is exported to GGUF with a small numpy converter
+(`finetune/export.py`) and loaded by llama.cpp on top of the same quantised base the
+Lambda already uses, so only ~100 MB ships. On 60 held-out examples the Lambda's answers
+match the GPU's at training time (correlation 0.98, mean difference 3.7 points), at about
+4 seconds per player. Every reading is logged before the deadline with the stats
+estimate it started from, so the live season becomes a second test set.
 
 ## Running it
 
@@ -181,8 +185,9 @@ tests/           including a fake-API run of the live path
 Done: points model and backtest, transfer planner, news collection, claim extraction,
 the AWS deployment (live since GW15), and the fine-tuned news reader.
 
-Next: put the fine-tuned model into the weekly run, then the live comparison against the
-stats-only team, and a chat page over the agent's decisions.
+The news reader runs every gameweek in shadow mode: its numbers go in the email but not
+into the plan yet (`/fpl-agent/news-reader` switches it). Next: get club team news to it
+from inside AWS, switch it on, and a chat page over the agent's decisions.
 
 ## Notes
 
