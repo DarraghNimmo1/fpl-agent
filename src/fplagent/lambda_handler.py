@@ -40,6 +40,7 @@ from .news.claims import LLMExtractor
 from .news.collect import collect, load_claims, save_claims
 from .news.fetch import ArticleStore
 from .news.players import PlayerLinker
+from .news.sources import SOURCES
 from .storage import S3Mirror
 
 log = logging.getLogger()
@@ -129,7 +130,9 @@ def daily(mirror: S3Mirror, settings: Settings, context) -> dict:
     mirror.pull("news/articles/", newer_than_days=8)
     mirror.pull("news/llm_done.txt")
     known = {k.split("news/articles/", 1)[1] for k in mirror.known("news/articles/")}
-    collect(settings.data_dir, known=known)
+    # premierleague.com blocks AWS; its team news arrives via GitHub Actions (news.yml)
+    collect(settings.data_dir, known=known,
+            sources={s.name for s in SOURCES if s.name != "premierleague"})
 
     done_path = settings.data_dir / "news" / "llm_done.txt"
     done = set(done_path.read_text().split()) if done_path.exists() else set()
