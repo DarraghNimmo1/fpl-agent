@@ -4,7 +4,8 @@ name: news
 # news itself. This job fetches it from GitHub's servers three times a day and drops
 # new articles into the bucket, where the next Lambda run picks them up.
 # AWS access is by GitHub's OIDC token (no stored keys), to a role that can only list
-# and add files in the premierleague news folder (infra/template.yaml, NewsRole).
+# and add files in the premierleague news folder (infra/template.yaml, NewsRole), and
+# only from this repo's main branch.
 
 on:
   schedule:

@@ -30,8 +30,10 @@ Parameters:
     Default: 8192
   GitHubRepo:
     Type: String
-    Default: DarraghNimmo1/fpl-agent
-    Description: the repo whose main branch may upload premierleague.com news
+    Default: DarraghNimmo1@71436230/fpl-agent@1492783982
+    Description: >-
+      the repo whose main branch may upload premierleague.com news, as it appears in
+      GitHub's OIDC subject claim (owner@id/repo@id; the ids survive renames)
 
 Conditions:
   HasImage: !Not [!Equals [!Ref ImageUri, ""]]
