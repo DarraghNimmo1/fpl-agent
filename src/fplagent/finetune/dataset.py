@@ -64,6 +64,23 @@ def outcomes(matches: pd.DataFrame) -> pd.DataFrame:
     return label.rename("label").reset_index()
 
 
+WINDOW_HOURS = 96  # articles this close to a deadline count as news for that gameweek
+
+
+def mentions(text: str, linker: PlayerLinker, require_keyword: bool = False,
+             max_sentences: int = 3, max_chars: int = 900) -> dict[int, str]:
+    """player_id -> the article's sentences about him, as the model sees them.
+
+    Shared by training and the live reader so the prompts match exactly."""
+    per_player: dict[int, list[str]] = {}
+    for sent in sentences(text):
+        if require_keyword and not AVAILABILITY_WORDS.search(sent):
+            continue
+        for pid in linker.players_in(sent):
+            per_player.setdefault(int(pid), []).append(sent)
+    return {pid: " ".join(s[:max_sentences])[:max_chars] for pid, s in per_player.items()}
+
+
 def build(articles_dir: Path, deadlines: pd.DataFrame, players: dict[str, pd.DataFrame],
           results: pd.DataFrame, max_sentences: int = 3, require_keyword: bool = True,
           prior: dict | None = None) -> list[Example]:
@@ -87,15 +104,9 @@ def build(articles_dir: Path, deadlines: pd.DataFrame, players: dict[str, pd.Dat
             continue
         season, gw, deadline = nxt.iloc[0]["season"], int(nxt.iloc[0]["gw"]), nxt.iloc[0]["deadline"]
         hours = (deadline - published).total_seconds() / 3600
-        if hours > 96:
+        if hours > WINDOW_HOURS:
             continue
-        per_player: dict[int, list[str]] = {}
-        for sent in sentences(art.text):
-            if require_keyword and not AVAILABILITY_WORDS.search(sent):
-                continue
-            for pid in linkers[season].players_in(sent):
-                per_player.setdefault(pid, []).append(sent)
-        for pid, sents in per_player.items():
+        for pid, news in mentions(art.text, linkers[season], require_keyword, max_sentences).items():
             label = outcome.get((season, gw, pid))
             if label is None:
                 continue  # blank gameweek for his team, or he wasn't registered
@@ -103,8 +114,7 @@ def build(articles_dir: Path, deadlines: pd.DataFrame, players: dict[str, pd.Dat
             if prior is not None and p0 is None:
                 continue
             examples.append(Example(season, gw, int(pid), names[season].get(pid, str(pid)),
-                                    " ".join(sents[:max_sentences])[:900], label, art.url,
-                                    round(hours, 1), p0))
+                                    news, label, art.url, round(hours, 1), p0))
     return examples
 
 

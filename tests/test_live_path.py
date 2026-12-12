@@ -93,3 +93,27 @@ def test_live_path_produces_a_legal_plan(fake_api, matches, tmp_path):
     plans = plan_transfers(players, fc.xp, SquadState(start.buy, start.bank_after, 1), settings,
                            captain_xp=fc.captain_xp)
     assert len(plans) == 3 and all(len(w.xi) == 11 for w in plans)
+
+
+def test_news_reader_only_changes_the_plan_when_switched_on(fake_api, matches, tmp_path):
+    client, bootstrap, fixtures, season = fake_api
+    settings = Settings(horizon=2, pool_per_position=20)
+    this_season = current_season_matches(client, bootstrap, fixtures, season, tmp_path)
+    upcoming = future_rows(bootstrap, fixtures, [NEXT_GW, NEXT_GW + 1], season)
+    players = players_frame(bootstrap)
+    played = pd.concat([matches[matches["season"] < season], this_season], ignore_index=True)
+    base = forecast(played, upcoming, settings, players=players)
+    star = base.xp[NEXT_GW].idxmax()
+
+    def ruled_out(nxt):
+        rows = nxt[nxt["player_id"] == star]
+        return pd.DataFrame({"p_start_news": 0.01, "p_sub_news": 0.01, "news_n": 1,
+                             "news_evidence": "ruled out"}, index=rows.index)
+
+    shadow = forecast(played, upcoming, settings, players=players, model=base.model, news=ruled_out)
+    used = forecast(played, upcoming, settings, players=players, model=base.model, news=ruled_out,
+                    use_news=True)
+    assert np.allclose(shadow.xp.values, base.xp.values)
+    assert shadow.fixtures["p_start_news"].notna().any()
+    assert used.xp.at[star, NEXT_GW] < 0.2 * base.xp.at[star, NEXT_GW]
+    assert np.isclose(used.xp.at[star, NEXT_GW + 1], base.xp.at[star, NEXT_GW + 1])

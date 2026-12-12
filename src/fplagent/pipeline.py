@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -23,12 +24,17 @@ class Forecast:
 
 def forecast(played: pd.DataFrame, upcoming: pd.DataFrame, settings: Settings,
              players: pd.DataFrame | None = None, claims: list[Claim] | None = None,
-             now: datetime | None = None, model: PointsModel | None = None) -> Forecast:
+             now: datetime | None = None, model: PointsModel | None = None,
+             news: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+             use_news: bool = False) -> Forecast:
     """
     played    every finished match we know about (past seasons + this season so far)
     upcoming  fixtures in the planning horizon, outcomes blank
     players   current FPL player table (status flags) for the news adjustment
     claims    team-news claims from the LLM layer
+    news      the fine-tuned news reader: takes next gameweek's rows, returns
+              p_start_news / p_sub_news for the players it read about
+    use_news  if False the reader's numbers are kept for the email but not used
     """
     rows = pd.concat([played.assign(_future=False), upcoming.assign(_future=True)],
                      ignore_index=True)
@@ -41,6 +47,16 @@ def forecast(played: pd.DataFrame, upcoming: pd.DataFrame, settings: Settings,
     fut = fut.join(preds)
 
     next_gw = int(fut["gw"].min())
+    fut["p_start_stats"] = fut["p_start"]
+    if news is not None:
+        upd = news(fut[fut["gw"] == next_gw])
+        for col in upd.columns:
+            fut.loc[upd.index, col] = upd[col]
+        if use_news and len(upd):
+            fut.loc[upd.index, "p_start"] = upd["p_start_news"].astype(float)
+            fut.loc[upd.index, "p_sub"] = upd["p_sub_news"].astype(float)
+            fut.loc[upd.index, "xp"] = (fut.loc[upd.index, "p_start"] * fut.loc[upd.index, "pts_start"]
+                                        + fut.loc[upd.index, "p_sub"] * fut.loc[upd.index, "pts_sub"])
     if players is not None:
         nxt = fut[fut["gw"] == next_gw]
         adjusted = adjust(nxt, players, claims or [], now or datetime.now(nxt["kickoff_time"].iloc[0].tz))

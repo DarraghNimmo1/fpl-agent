@@ -37,6 +37,8 @@ class GameweekPlan:
     weeks: list[WeekPlan]
     players: pd.DataFrame
     forecast: Forecast
+    news_used: bool = False
+    news_read: bool = False
 
     @property
     def this_week(self) -> WeekPlan:
@@ -55,7 +57,8 @@ def state_from_account(team: dict) -> SquadState:
 
 
 def build_plan(settings: Settings, entry_id: int, account: FPLAccount | None = None,
-               claims=None) -> GameweekPlan:
+               claims=None, news_reader=None, use_news: bool = False) -> GameweekPlan:
+    """news_reader: a news.reader.WeeklyReader, or None to plan from the stats alone."""
     client = FPLClient()
     bootstrap, fixtures = load_snapshot(save_snapshot(client, settings.data_dir))
     gw = next_gameweek(bootstrap)
@@ -67,7 +70,23 @@ def build_plan(settings: Settings, entry_id: int, account: FPLAccount | None = N
     upcoming = future_rows(bootstrap, fixtures, horizon, settings.current_season)
     players = players_frame(bootstrap)
     teams = teams_frame(bootstrap)
+    linker = None
+    if news_reader is not None:
+        from .news.players import PlayerLinker
+
+        linker = PlayerLinker(players)  # full names, as in training; display names come next
     players["name"] = players["web_name"] + " (" + players["team_id"].map(teams["short_name"]) + ")"
+    dl = deadline(bootstrap, gw)
+    news = None
+    if news_reader is not None:
+        names = players["name"].to_dict()
+
+        def news(nxt):
+            try:
+                return news_reader.adjust(nxt, gw, dl, linker, names)
+            except Exception:  # a broken reader must not stop the week's plan
+                log.exception("news reader failed; planning from the stats alone")
+                return pd.DataFrame()
 
     if account is not None:
         state = state_from_account(account.my_team())
@@ -75,9 +94,10 @@ def build_plan(settings: Settings, entry_id: int, account: FPLAccount | None = N
         state, _ = current_state(client, entry_id, gw - 1, players, this_season)
 
     fc = forecast(pd.concat([past, this_season], ignore_index=True), upcoming, settings,
-                  players=players, claims=claims)
+                  players=players, claims=claims, news=news, use_news=use_news)
     weeks = plan_transfers(players, fc.xp, state, settings, captain_xp=fc.captain_xp)
-    return GameweekPlan(gw, deadline(bootstrap, gw), state, weeks, players, fc)
+    return GameweekPlan(gw, dl, state, weeks, players, fc, news_used=use_news,
+                        news_read=news is not None)
 
 
 def briefing(plan: GameweekPlan, shown_claims=None, claims_used: bool = True) -> str:
@@ -126,6 +146,8 @@ def briefing(plan: GameweekPlan, shown_claims=None, claims_used: bool = True) ->
                 lines.append(f"  {name(c.player_id)}: {c.claim.value} ({c.source}, "
                              f"{c.published_at:%a %d %b}) \"{c.evidence[:140]}\"")
 
+    lines += _news_section(plan)
+
     flagged = [pid for pid in plan.state.squad if p.at[pid, "news"]]
     if flagged:
         lines.append("")
@@ -138,6 +160,33 @@ def briefing(plan: GameweekPlan, shown_claims=None, claims_used: bool = True) ->
             f"GW{x.gw} " + (", ".join(f"{name(o)} -> {name(i)}" for o, i in zip(x.sell, x.buy))
                             or "no transfer") for x in plan.weeks[1:]))
     return "\n".join(lines)
+
+
+def _news_section(plan: GameweekPlan) -> list[str]:
+    """What the fine-tuned reader made of the news, for players in or coming into the squad,
+    plus anyone it moved a lot."""
+    if not plan.news_read:
+        return []
+    fx = plan.forecast.fixtures
+    nxt = fx[(fx["gw"] == plan.gw)]
+    if "p_start_news" not in nxt or nxt["p_start_news"].isna().all():
+        return ["", "News reader: nothing written about this gameweek's players yet."]
+    rows = (nxt.dropna(subset=["p_start_news"]).groupby("player_id")
+            .agg(stats=("p_start_stats", "mean"), news=("p_start_news", "mean"),
+                 n=("news_n", "max"), ev=("news_evidence", "first")))
+    rows["move"] = rows["news"] - rows["stats"]
+    involved = set(plan.state.squad) | set(plan.this_week.buy)
+    show = rows[rows.index.isin(involved) | (rows["move"].abs() >= 0.25)]
+    show = show.reindex(show["move"].abs().sort_values(ascending=False).index).head(15)
+    head = ("News reader (fine-tuned Llama): chance of starting, stats -> with the news"
+            + ("" if plan.news_used else ". Shadow mode: shown here, NOT used in the plan."))
+    lines = ["", head]
+    for pid, r in show.iterrows():
+        mark = "*" if pid in involved else " "
+        lines.append(f" {mark}{plan.players.at[pid, 'name']}: {r['stats']:.0%} -> {r['news']:.0%}"
+                     f"  ({int(r['n'])} article{'s' if r['n'] != 1 else ''}; {r['ev'][:110]})")
+    lines.append(f"  Read {len(rows)} players in total. * = in or joining your squad.")
+    return lines
 
 
 def execute(plan: GameweekPlan, account: FPLAccount, confirm: bool, log_path: Path) -> dict:

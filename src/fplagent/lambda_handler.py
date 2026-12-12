@@ -4,9 +4,14 @@ daily     snapshot FPL, collect news, extract claims with Llama, and book this
           gameweek's two one-off runs (2 hours and 1 hour before the deadline)
 briefing  build the plan and email it
 execute   rebuild the plan with the latest news and make the changes
+reader_selftest
+          score held-out examples with the fine-tuned news reader and compare with
+          what the same model gave in training (checks the GGUF export)
 
-An SSM parameter (/fpl-agent/mode) is the off switch: "auto" acts, "brief" only emails,
-"off" does nothing. Change it in the AWS console (Systems Manager > Parameter Store).
+Two SSM parameters, changed in the AWS console (Systems Manager > Parameter Store):
+/fpl-agent/mode         "auto" acts, "brief" only emails, "off" does nothing
+/fpl-agent/news-reader  "on" lets the fine-tuned reader change the plan, "shadow" shows
+                        its numbers in the email without using them, "off" skips it
 """
 
 from __future__ import annotations
@@ -59,6 +64,32 @@ def _model_name() -> str:
     return Path(ENV("MODEL_KEY", "model.gguf")).stem
 
 
+def _s3_file(key: str) -> Path:
+    """A model file from the bucket, cached in /tmp while the container stays warm."""
+    path = Path("/tmp") / Path(key).name
+    if not path.exists():
+        boto3.client("s3").download_file(ENV("BUCKET"), key, str(path))
+    return path
+
+
+LORA_KEY = "models/fpl-reader-v2-lora.gguf"
+
+
+def _news_reader(mirror: S3Mirror, settings: Settings, budget: float):
+    """The fine-tuned reader over the last few days of articles, or None if switched off."""
+    mode = _ssm("/fpl-agent/news-reader", "shadow")
+    if mode not in ("on", "shadow"):
+        return None, mode
+    from .news.reader import LlamaReader, WeeklyReader
+
+    mirror.pull("news/articles/", newer_than_days=6)
+    mirror.pull("news/readings.jsonl")
+    articles = ArticleStore(settings.data_dir / "news" / "articles").all()
+    reader = LlamaReader(_s3_file(ENV("MODEL_KEY")), _s3_file(ENV("LORA_KEY", LORA_KEY)))
+    return WeeklyReader(reader, articles, settings.data_dir / "news" / "readings.jsonl",
+                        budget_seconds=budget), mode
+
+
 def handler(event, context):
     task = (event or {}).get("task", "daily")
     mode = _ssm("/fpl-agent/mode", "auto")
@@ -76,7 +107,10 @@ def handler(event, context):
         if task == "daily":
             result = daily(mirror, settings, context)
         elif task in ("briefing", "execute"):
-            result = gameweek(task, mode, settings, preview=bool(event.get("preview")))
+            result = gameweek(task, mode, settings, preview=bool(event.get("preview")),
+                              mirror=mirror)
+        elif task == "reader_selftest":
+            result = reader_selftest(settings, int(event.get("n", 60)))
         else:
             raise ValueError(f"unknown task {task}")
     except Exception as exc:
@@ -110,10 +144,7 @@ def daily(mirror: S3Mirror, settings: Settings, context) -> dict:
     if todo:
         from .llm import LlamaCpp
 
-        model_path = Path("/tmp") / Path(ENV("MODEL_KEY")).name
-        if not model_path.exists():
-            boto3.client("s3").download_file(ENV("BUCKET"), ENV("MODEL_KEY"), str(model_path))
-        extractor = LLMExtractor(LlamaCpp(model_path))
+        extractor = LLMExtractor(LlamaCpp(_s3_file(ENV("MODEL_KEY"))))
         players = players_frame(bootstrap)
         linker = PlayerLinker(players)
         names = players["name"].to_dict()
@@ -167,7 +198,36 @@ def book_deadline_runs(bootstrap: dict) -> list[str]:
     return booked
 
 
-def gameweek(task: str, mode: str, settings: Settings, preview: bool = False) -> dict:
+def reader_selftest(settings: Settings, n: int) -> dict:
+    """Same prompts as the held-out test set; the answers should match training's."""
+    import numpy as np
+
+    from .news.reader import LlamaReader
+
+    check = _s3_file("models/fpl-reader-v2-check.jsonl")
+    rows = [json.loads(line) for line in check.read_text().splitlines()][:n]
+    reader = LlamaReader(_s3_file(ENV("MODEL_KEY")), _s3_file(ENV("LORA_KEY", LORA_KEY)))
+    t = time.time()
+    got = np.array([reader.probs(r["prompt"])[0] for r in rows])
+    secs = (time.time() - t) / max(len(rows), 1)
+    want = np.array([r["p_start"] for r in rows])
+    y = np.array([r["label"] == "start" for r in rows], dtype=float)
+    prior = np.array([r["prior"] for r in rows])
+    out = {"n": len(rows), "seconds_per_player": round(secs, 2),
+           "mean_abs_diff_vs_training": round(float(np.abs(got - want).mean()), 4),
+           "corr_vs_training": round(float(np.corrcoef(got, want)[0, 1]), 4),
+           "brier_lambda": round(float(((got - y) ** 2).mean()), 4),
+           "brier_training": round(float(((want - y) ** 2).mean()), 4),
+           "brier_stats": round(float(((prior - y) ** 2).mean()), 4)}
+    log.info("reader selftest %s", out)
+    path = settings.data_dir / "news" / "reader_selftest.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=2))
+    return out
+
+
+def gameweek(task: str, mode: str, settings: Settings, preview: bool = False,
+             mirror: S3Mirror | None = None) -> dict:
     entry = int(ENV("FPL_ENTRY_ID"))
     account = FPLAccount(entry, SSMTokenStore(ENV("TOKEN_PARAM", "/fpl-agent/refresh-token")))
     since = datetime.now(UTC) - timedelta(days=7)
@@ -175,7 +235,15 @@ def gameweek(task: str, mode: str, settings: Settings, preview: bool = False) ->
     use = os.environ.get("USE_CLAIMS", str(settings.use_claims)).lower() == "true"
     claims = [c.model_copy(update={"confidence": c.confidence * settings.claim_trust})
               for c in read if c.confidence >= 0.3] if use else []
-    plan = build_plan(settings, entry, account=account, claims=claims)
+    reader, reader_mode = None, "off"
+    if mirror is not None:
+        try:
+            reader, reader_mode = _news_reader(
+                mirror, settings, float(ENV("READER_BUDGET_SECONDS", "300")))
+        except Exception:  # the plan must still go out without it
+            log.exception("news reader unavailable")
+    plan = build_plan(settings, entry, account=account, claims=claims,
+                      news_reader=reader, use_news=reader_mode == "on")
     text = briefing(plan, shown_claims=read, claims_used=use)
     plans_dir = settings.data_dir / "plans"
     plans_dir.mkdir(parents=True, exist_ok=True)
